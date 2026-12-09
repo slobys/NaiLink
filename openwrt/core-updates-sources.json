@@ -1,9 +1,10 @@
 {
   "sing-box": {
-    "version": "1.14.4-nailink.1",
-    "upstream": "1.14.4",
-    "source_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.4",
-    "source_sha256": "0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18"
+    "version": "1.14.8-nailink.1",
+    "upstream": "1.14.8",
+    "commit": "b5576563db0e9cd475f2140d40c269e99dab0085",
+    "source_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/b5576563db0e9cd475f2140d40c269e99dab0085",
+    "source_sha256": "766ff83a923c7a436cebc475374d626cdb41959bbe394ae41134105cd9a2e68e"
   },
   "mihomo": {
     "version": "1.19.34-nailink.1",
