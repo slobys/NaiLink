@@ -25,7 +25,7 @@ import (
 var coreMaintenanceCodes = []string{"mihomo_not_installed", "mihomo_version_mismatch", "mihomo_configuration_invalid", "extra_not_installed", "extra_dependency_failed", "extra_rollback_failed", "core_incompatible", "core_configuration_changed", "singbox_not_installed", "singbox_version_mismatch", "singbox_configuration_invalid", "core_environment_unsupported", "core_network_conflict", "core_rolled_back", "core_rollback_failed", "core_cleanup_failed", "core_stop_failed", "core_state_failed", "core_snapshot_failed", "core_start_failed", "core_not_ready", "core_connectivity_failed", "core_dependency_failed", "core_exited", "core_not_running", "nftables_unavailable"}
 
 func coreMaintenanceCode(message string) string {
-	for _, code := range []string{"core_update_plugin_required", "core_update_active", "core_update_version_invalid"} {
+	for _, code := range []string{"core_update_plugin_required", "core_update_config_rejected", "core_update_version_invalid"} {
 		if message == code {
 			return message
 		}
@@ -52,7 +52,7 @@ func coreMaintenanceCode(message string) string {
 }
 
 func uncertainCoreJob(job maintenanceJob) bool {
-	if !strings.HasPrefix(job.Action, "core_switch_") {
+	if !strings.HasPrefix(job.Action, "core_switch_") && !(strings.HasPrefix(job.Action, "core_update_") && job.Target != "") {
 		return false
 	}
 	return job.Code == "backend_unavailable" || job.Code == "core_request_failed" || job.Code == "interrupted"

@@ -247,7 +247,7 @@ func (m *maintenanceManager) status() maintenanceStatus {
 						// operation failed. Never replay it or report success.
 						job.Code = "configuration_result_unconfirmed"
 					}
-					if strings.HasPrefix(job.Action, "core_switch_") {
+					if strings.HasPrefix(job.Action, "core_switch_") || strings.HasPrefix(job.Action, "core_update_") && job.Target != "" {
 						m.reconcileCoreJob(&job)
 					}
 					if job.Action == "geodata" && job.Batch != "" && job.Batch == receipt.Target {
@@ -975,6 +975,9 @@ func (m *maintenanceManager) graphQL(ctx context.Context, query string, value an
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
 	timeout := 300 * time.Second
+	if strings.HasPrefix(query, "mutation {activateCoreUpdate(") {
+		timeout = 7 * time.Minute
+	}
 	if query == "mutation {run(dry:false)}" || query == "mutation {run(dry:true)}" {
 		// The backend owns a ten-minute accepted-operation lifetime. Do not
 		// abandon its acknowledgement at the ordinary maintenance deadline.

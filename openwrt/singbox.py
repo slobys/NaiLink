@@ -37,22 +37,27 @@ def archive_bytes(entries):
 
 
 def patch_reality(text):
-    start = text.index('\tfor _, extension := range uConn.Extensions {')
-    end = text.index('\terr = uConn.BuildHandshakeState()', start)
-    original = text[start:end]
-    if original.count('X25519MLKEM768') != 2 or 'common.Filter' not in original:
+    filter_start = text.find('\tfor _, extension := range uConn.Extensions {')
+    if filter_start >= 0 and 'common.Filter' in text:
+        start = filter_start
+        end = text.index('\terr = uConn.BuildHandshakeState()', start)
+        original = text[start:end]
+        if original.count('X25519MLKEM768') != 2 or 'common.Filter' not in original:
+            raise ValueError('Unexpected upstream REALITY key-share filter')
+        text = text[:start] + text[end:]
+        text = text.replace('\t"github.com/sagernet/sing/common"\n', '')
+    elif (text.count('uConn.BuildHandshakeState()') != 1
+          or 'X25519MLKEM768' in text
+          or text.count('keyShareKeys := uConn.HandshakeState.State13.KeyShareKeys') != 1):
+        # 1.14.8 no longer mutates the key-share extensions after building
+        # ClientHello. Keep that behavior and only add the ECDHE fallback.
         raise ValueError('Unexpected upstream REALITY implementation')
-    # Preserve the ClientHello key shares and their generated private keys as a
-    # pair. Removing ML-KEM after BuildHandshakeState can invalidate REALITY's
-    # authenticated ClientHello. Do not change SNI, fingerprint, public key,
-    # short ID, cipher or certificate authentication to make a connection pass.
-    text = text[:start] + text[end:]
-    text = text.replace('\t"github.com/sagernet/sing/common"\n', '')
+
+    # Use the private key that corresponds to the authenticated ClientHello.
     old = '\tecdheKey := keyShareKeys.Ecdhe\n'
     if text.count(old) != 1:
         raise ValueError('Unexpected upstream key state')
     return text.replace(old, old + '\tif ecdheKey == nil {\n\t\tecdheKey = keyShareKeys.MlkemEcdhe\n\t}\n')
-
 
 def patch_domain_route(root):
     def change(relative, old, new):

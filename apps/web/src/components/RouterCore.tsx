@@ -132,7 +132,7 @@ export function RouterCore() {
           : coreJob.action === 'core_install_extra'
             ? '扩展协议包已安装，现有节点和配置保留。'
             : coreJob.action.startsWith('core_update_')
-              ? '内核已更新，节点和配置保留。请检查兼容性后再切换。'
+              ? '内核已更新，现有节点和配置已保留。'
               : coreJob.action.startsWith('core_install_')
                 ? '内核已安装，请检查兼容性后再切换。'
                 : coreJob.action.startsWith('core_prepare_')
@@ -298,7 +298,7 @@ export function RouterCore() {
                   {installed && (
                     <Button
                       className="min-h-11 px-2 text-xs sm:px-4 sm:text-sm"
-                      disabled={blocked || current === target || !updateAvailable}
+                      disabled={blocked || !updateAvailable}
                       onClick={() => mutation.mutate(`core_update_${suffix as 'singbox' | 'mihomo'}`)}
                     >
                       <Download className="hidden size-4 sm:block" aria-hidden="true" />
@@ -313,7 +313,7 @@ export function RouterCore() {
                 )}
                 {installed && current === target && (
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    先切换到其他内核，再更新此内核。节点、订阅和分流配置会保留。
+                    更新时会短暂重启当前内核。如果联网检查失败，会自动恢复旧版本。
                   </p>
                 )}
               </section>

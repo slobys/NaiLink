@@ -26,16 +26,17 @@ var Releases = map[string]Release{
 }
 
 type State struct {
-	Mode         string `json:"mode,omitempty"`
-	PreviousMode string `json:"previous_mode,omitempty"`
-	TargetMode   string `json:"target_mode,omitempty"`
-	Operation    string `json:"operation,omitempty"`
-	Current      string `json:"current"`
-	Previous     string `json:"previous,omitempty"`
-	Target       string `json:"target,omitempty"`
-	Phase        string `json:"phase"`
-	Code         string `json:"code,omitempty"`
-	Running      bool   `json:"running,omitempty"`
+	UpdatingBinary bool   `json:"updating_binary,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	PreviousMode   string `json:"previous_mode,omitempty"`
+	TargetMode     string `json:"target_mode,omitempty"`
+	Operation      string `json:"operation,omitempty"`
+	Current        string `json:"current"`
+	Previous       string `json:"previous,omitempty"`
+	Target         string `json:"target,omitempty"`
+	Phase          string `json:"phase"`
+	Code           string `json:"code,omitempty"`
+	Running        bool   `json:"running,omitempty"`
 }
 type Plan struct {
 	Mode       string   `json:"mode"`
@@ -147,6 +148,10 @@ func ReadState(config string) (State, error) {
 		return state, errors.New("unsafe_core_state")
 	}
 	if state.Phase == "switching" && state.Previous == "" {
+		return state, errors.New("unsafe_core_state")
+	}
+	if state.UpdatingBinary && (state.Phase != "switching" && state.Phase != "rollback_failed" ||
+		!ValidCoreUpdateID(state.Operation) || state.Previous == "dae" || state.Previous == "" || state.Target != state.Previous) {
 		return state, errors.New("unsafe_core_state")
 	}
 	return state, nil

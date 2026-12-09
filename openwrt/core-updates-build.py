@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 
 def build_singbox(entry, cpu, work, output):
+    import build
     import singbox
     if ' go1.26.0 ' not in subprocess.check_output(['go','version'],text=True):
         raise ValueError('Reviewed build requires Go 1.26.0')
@@ -32,7 +33,9 @@ def build_singbox(entry, cpu, work, output):
     tree.mkdir()
     with tarfile.open(compressed) as archive:
         archive.extractall(tree,filter='data')
-    source=tree/('sing-box-'+entry['upstream'])
+    # GitHub archives are rooted at either the tag version or the pinned commit.
+    source_ref = entry['source_url'].rsplit('/', 1)[-1].removeprefix('v')
+    source = tree / ('sing-box-' + source_ref)
     reality=source/'common/tls/reality_client.go'
     reality.write_text(singbox.patch_reality(reality.read_text()),encoding='utf-8',newline='\n')
     singbox.patch_domain_route(source)
@@ -44,6 +47,7 @@ def build_singbox(entry, cpu, work, output):
     subprocess.run(['go','build','-trimpath','-buildvcs=false','-tags',tags,'-ldflags',
                     '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version='+entry['version'],
                     '-o',str(binary),'./cmd/sing-box'],cwd=source,env={**env,'GOARCH':singbox.CPUS[cpu]},check=True)
+    build.verify_elf(binary, cpu)
     payload=singbox.archive_bytes([('./usr/bin/sing-box',binary.read_bytes(),0o755)])
     name='nailink-sing-box-'+entry['version']+'-'+cpu+'.tar.gz'
     (output/name).write_bytes(singbox.archive_bytes([('data.tar.gz',payload,0o644),('LICENSE',(source/'LICENSE').read_bytes(),0o644)]))
@@ -51,7 +55,8 @@ def build_singbox(entry, cpu, work, output):
     entries=[(str(p.relative_to(source)),p.read_bytes(),0o644) for p in sorted(source.rglob('*')) if p.is_file()]
     entries += [('NAILINK_SOURCE.json',(json.dumps(metadata,indent=2)+'\n').encode(),0o644),
                 ('NAILINK_BUILD.py',Path(__file__).read_bytes(),0o644),
-                ('NAILINK_PACKAGER.py',Path(singbox.__file__).read_bytes(),0o644)]
+                ('NAILINK_PACKAGER.py',Path(singbox.__file__).read_bytes(),0o644),
+                ('build.py', Path(build.__file__).read_bytes(), 0o644)]
     (output/('nailink-sing-box-'+entry['version']+'-source.tar.gz')).write_bytes(singbox.archive_bytes(entries))
 
 def main():
@@ -60,8 +65,12 @@ def main():
     parser.add_argument('--cpu', choices=('x86_64', 'arm64'), required=True)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--candidate', type=Path, help='Build an unpublished upstream tracking candidate')
     args = parser.parse_args()
-    catalog = json.loads((Path(__file__).parent/'core-updates-sources.json').read_text())
+    if args.candidate:
+        catalog = json.loads(args.candidate.read_text(encoding='utf-8'))['sources']
+    else:
+        catalog = json.loads((Path(__file__).parent/'core-updates-sources.json').read_text())
     entry = catalog[args.engine]
     if args.engine == 'mihomo':
         if '-nailink.' in entry['version']:
@@ -78,6 +87,8 @@ def main():
     else:
         build_singbox(entry, args.cpu, args.work.resolve(), args.output.resolve())
 
+    if args.candidate:
+        return  # CI binds the hashes and tests the exact candidate archives.
     channel = json.loads((Path(__file__).parent/'core-updates.json').read_text())
     arch = {'x86_64':'amd64', 'arm64':'arm64'}[args.cpu]
     asset = channel['engines'][args.engine]['assets'][arch]

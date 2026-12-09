@@ -240,7 +240,7 @@ subprocess.run(['nft','-f','-'],input=body.encode(),check=True)
         # Exercise its original domain-only profile separately from the reviewed
         # core, whose receipt enables preserved-IP destination replacement.
         receipt=Path(str(args.mihomo)+'.version.json') if args.mihomo else None
-        reviewed=receipt and receipt.is_file() and json.loads(receipt.read_text()).get('version')=='1.19.34-nailink.1'
+        reviewed=receipt and receipt.is_file() and '-nailink.' in json.loads(receipt.read_text())['version']
         if args.target_core=='mihomo' and not reviewed:
             routing="dip(10.82.0.0/24) -> direct\ndomain(full:ai.test,full:ai6.test) -> AI\nfallback: proxy"
         rid=gql('mutation{createRouting(name:"Core route",routing:'+json.dumps(routing)+'){id}}')["createRouting"]["id"]
@@ -324,6 +324,53 @@ subprocess.run(['nft','-f','-'],input=body.encode(),check=True)
             time.sleep(.25)
         else:
             raise AssertionError('the native traffic feed did not provide a fresh sample')
+        if args.update_core:
+            source = Path(args.update_core) / args.target_core
+            binary = private / 'cores' / args.target_core
+            operation = 'f0123456789abcdef0123456'
+            candidate = binary.with_name(binary.name + '.candidate-' + operation)
+            shutil.copy2(source, candidate)
+            shutil.copy2(source.with_suffix('.version.json'), Path(str(candidate) + '.version.json'))
+            assert gql('mutation{activateCoreUpdate(target:' + json.dumps(args.target_core) +
+                       ',operation:' + json.dumps(operation) + ')}')['activateCoreUpdate'] == 1
+            with binary.open('rb') as installed:
+                checksum = hashlib.file_digest(installed, 'sha256').hexdigest()
+            assert checksum == json.loads(source.with_suffix('.version.json').read_text())['sha256']
+            state = json.loads((config/'cores/state.json').read_text())
+            assert state['current'] == args.target_core and state['mode'] == args.mode and state['phase'] == 'stable', state
+            traffic('after active core update')
+            assert digest_database(config/"wing.db") == before, "update modified user tables"
+            failed_operation = 'e1123456789abcdef0123456'
+            failed_candidate = binary.with_name(binary.name + '.candidate-' + failed_operation)
+            binary_receipt_path = Path(str(binary) + '.version.json')
+            current_receipt = binary_receipt_path.read_bytes()
+            flags = 'version|check' if args.target_core == 'sing-box' else '-v|-t'
+            # Use the exact verified binary for validation, then deliberately
+            # fail at process start after the active core has been stopped.
+            verified = binary.with_name(binary.name + '.test-verified')
+            shutil.copy2(binary, verified)
+            failed_candidate.write_text(
+                f'#!/bin/sh\ncase "$1" in {flags}) exec "{verified}" "$@" ;; *) exit 77 ;; esac\n')
+            failed_candidate.chmod(0o700)
+            failed_receipt = json.loads(current_receipt)
+            failed_receipt['sha256'] = hashlib.sha256(failed_candidate.read_bytes()).hexdigest()
+            staged_receipt = Path(str(failed_candidate) + '.version.json')
+            staged_receipt.write_text(json.dumps(failed_receipt))
+            staged_receipt.chmod(0o600)
+            try:
+                gql('mutation{activateCoreUpdate(target:' + json.dumps(args.target_core) +
+                    ',operation:' + json.dumps(failed_operation) + ')}')
+                raise AssertionError('a failed active update was accepted')
+            except RuntimeError as error:
+                assert 'core_rolled_back' in str(error), error
+            with binary.open('rb') as restored:
+                assert hashlib.file_digest(restored, 'sha256').hexdigest() == checksum
+            assert binary_receipt_path.read_bytes() == current_receipt
+            state = json.loads((config / 'cores/state.json').read_text())
+            assert state['current'] == args.target_core and state['mode'] == args.mode, state
+            assert state['phase'] == 'rolled_back' and not state.get('updating_binary'), state
+            traffic('after active update automatically rolled back')
+            assert digest_database(config/"wing.db") == before, "rollback modified user tables"
         if args.mode=='tproxy':
             assert not any(link['ifname']=='nailink0' for link in json.loads(run('ip','-j','link'))),'TPROXY unexpectedly created a TUN'
             state=json.loads((config/'cores/state.json').read_text());assert state['mode']=='tproxy',state
@@ -464,6 +511,7 @@ def main():
     parser.add_argument('--ipv6',action='store_true')
     parser.add_argument('--mode',choices=['tun','tproxy'],default='tun')
     parser.add_argument('--bridge',action='store_true')
+    parser.add_argument('--update-core', help='Directory containing a verified candidate binary and receipt')
     args=parser.parse_args();args.workspace=Path(args.workspace) if args.workspace else None
     if args.client_dns:return client_dns(*args.client_dns)
     if args.wan:return serve_wan(args)

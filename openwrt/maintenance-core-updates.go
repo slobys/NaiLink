@@ -239,8 +239,8 @@ func (m *maintenanceManager) updateOptionalCore(ctx context.Context, job *mainte
 	if err != nil {
 		return errors.New("unsafe_state")
 	}
-	if state.Current == engine || state.Phase == "switching" {
-		return errors.New("core_update_active")
+	if state.Phase == "switching" || state.UpdatingBinary {
+		return errors.New("busy")
 	}
 	binary, args := m.corePath(), []string{"version"}
 	if engine == "mihomo" {
@@ -308,17 +308,59 @@ func (m *maintenanceManager) updateOptionalCore(ctx context.Context, job *mainte
 	if err != nil {
 		return errors.New("invalid_release")
 	}
+	receipt := routercore.CoreReceipt{Engine: engine, Version: c.Version, SHA256: digest, MinAdapter: c.MinAdapter, MaxAdapter: c.MaxAdapter}
+	state, err = routercore.ReadState(m.configDir)
+	if err != nil || state.Phase == "switching" || state.UpdatingBinary {
+		return errors.New("busy")
+	}
+	if state.Current == engine {
+		return m.activateCoreUpdate(ctx, job, binary, path, receipt)
+	}
 	lock, err := routercore.LockBinary(binary, true)
 	if err != nil {
 		return errors.New("busy")
 	}
 	defer lock.Close()
 	state, err = routercore.ReadState(m.configDir)
-	if err != nil || state.Current == engine || state.Phase == "switching" {
-		return errors.New("core_update_active")
+	if err != nil || state.Current == engine || state.Phase == "switching" || state.UpdatingBinary {
+		return errors.New("busy")
 	}
-	if err = publishCoreUpdate(binary, path, routercore.CoreReceipt{Engine: engine, Version: c.Version, SHA256: digest, MinAdapter: c.MinAdapter, MaxAdapter: c.MaxAdapter}, job.ID); err != nil {
+	if err = publishCoreUpdate(binary, path, receipt, job.ID); err != nil {
 		return err
+	}
+	_ = os.Remove(filepath.Join(m.stateDir, "core-plan.json"))
+	return nil
+}
+
+func (m *maintenanceManager) activateCoreUpdate(ctx context.Context, job *maintenanceJob, binary, path string, receipt routercore.CoreReceipt) error {
+	if !routercore.ValidCoreUpdateID(job.ID) {
+		return errors.New("invalid_core_request")
+	}
+	candidate := routercore.CoreUpdateCandidate(binary, job.ID)
+	if err := os.Link(path, candidate); err != nil {
+		return errors.New("state_failed")
+	}
+	defer os.Remove(candidate)
+	data, _ := json.Marshal(receipt)
+	receiptPath := routercore.ReceiptPath(candidate)
+	if err := routercore.Write(receiptPath, data); err != nil {
+		return errors.New("state_failed")
+	}
+	defer os.Remove(receiptPath)
+	job.Target = receipt.Engine
+	if err := m.save(job, "switching"); err != nil {
+		return err
+	}
+	var result struct{ ActivateCoreUpdate int32 }
+	query := `mutation {activateCoreUpdate(target:"` + receipt.Engine + `",operation:"` + job.ID + `")}`
+	if err := m.graph(ctx, query, &result); err != nil {
+		if err.Error() == "apply_failed" {
+			return errors.New("core_request_failed")
+		}
+		return err
+	}
+	if result.ActivateCoreUpdate != 1 {
+		return errors.New("core_not_ready")
 	}
 	_ = os.Remove(filepath.Join(m.stateDir, "core-plan.json"))
 	return nil

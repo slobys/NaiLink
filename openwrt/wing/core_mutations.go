@@ -60,3 +60,10 @@ func (r *MutationResolver) SwitchCore(ctx context.Context, args struct {
 	}
 	return 1, nil
 }
+
+func (r *MutationResolver) ActivateCoreUpdate(ctx context.Context, args struct{ Target, Operation string }) (int32, error) {
+	if err := dae.ActivateRouterCoreUpdate(ctx, args.Target, args.Operation); err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
