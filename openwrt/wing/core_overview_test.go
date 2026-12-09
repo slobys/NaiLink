@@ -58,7 +58,11 @@ func TestRouterConnectionTotalsWireShapes(t *testing.T) {
 func TestRouterOverviewSharesFailuresAndRecoversWithoutErasingSamples(t *testing.T) {
 	var calls atomic.Int32
 	var failed atomic.Bool
-	s, _ := coreAPIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	s, _ := coreAPIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/traffic" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		calls.Add(1)
 		if failed.Load() {
 			_, _ = w.Write([]byte("{"))
@@ -76,11 +80,14 @@ func TestRouterOverviewSharesFailuresAndRecoversWithoutErasingSamples(t *testing
 		t.Fatal("tabs did not share their successful sample")
 	}
 	failed.Store(true)
+	s.statsMu.Lock()
 	s.statsNextAt = time.Time{}
+	s.statsMu.Unlock()
 	started := time.Now()
 	for range 3 {
-		if _, _, err = routerCoreOverview(60, 30); err == nil || err.Error() != "core_api_invalid" {
-			t.Fatal("invalid statistics were hidden", err)
+		value, _, err := routerCoreOverview(60, 30)
+		if err != nil || !value.UpdatedAt.Equal(first.UpdatedAt) || !value.ConnectionsAt.Equal(first.ConnectionsAt) {
+			t.Fatalf("failed refresh discarded or relabeled the last valid sample: %+v, %v", value, err)
 		}
 	}
 	if calls.Load() != 2 || !s.stats.UpdatedAt.Equal(first.UpdatedAt) || len(s.samples) != 1 {
@@ -90,7 +97,9 @@ func TestRouterOverviewSharesFailuresAndRecoversWithoutErasingSamples(t *testing
 		t.Fatal("failed polling did not wait for the retry interval")
 	}
 	failed.Store(false)
+	s.statsMu.Lock()
 	s.statsNextAt = time.Time{}
+	s.statsMu.Unlock()
 	recovered, _, err := routerCoreOverview(60, 30)
 	if err != nil || calls.Load() != 3 || !recovered.UpdatedAt.After(first.UpdatedAt) || len(s.samples) != 2 {
 		t.Fatal("statistics did not recover", err)
@@ -98,7 +107,11 @@ func TestRouterOverviewSharesFailuresAndRecoversWithoutErasingSamples(t *testing
 }
 
 func TestRouterOverviewKeepsAnUpperBoundForLargeTables(t *testing.T) {
-	s, _ := coreAPIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	s, _ := coreAPIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/traffic" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		// Even a syntactically valid root must stay bounded, including unknown fields.
 		_, _ = w.Write([]byte(`{"future":"` + strings.Repeat("x", 16<<20) + `","uploadTotal":0,"downloadTotal":0,"connections":[]}`))
 	})
@@ -119,6 +132,10 @@ func TestRouterOverviewAcceptsLargeValidConnectionSnapshot(t *testing.T) {
 	for _, engine := range []string{"sing-box", "mihomo"} {
 		t.Run(engine, func(t *testing.T) {
 			s, _ := coreAPIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/traffic" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				if r.URL.Path != "/connections" && r.URL.Path != "/version" {
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}
@@ -134,6 +151,76 @@ func TestRouterOverviewAcceptsLargeValidConnectionSnapshot(t *testing.T) {
 			}
 			if err := s.api(context.Background(), "/version", nil); err == nil {
 				t.Fatal("ordinary endpoints must retain their smaller response limit")
+			}
+		})
+	}
+}
+
+func TestRouterOverviewSharesRatesAndSamplesConnectionDetailsLessOften(t *testing.T) {
+	for _, engine := range []string{"sing-box", "mihomo"} {
+		t.Run(engine, func(t *testing.T) {
+			var traffic, tables atomic.Int32
+			ended := make(chan struct{})
+			s, _ := coreAPIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/traffic":
+					traffic.Add(1)
+					if engine == "mihomo" {
+						_, _ = w.Write([]byte("{\"up\":12,\"down\":34,\"upTotal\":560,\"downTotal\":780}\n"))
+					} else {
+						_, _ = w.Write([]byte("{\"up\":12,\"down\":34}\n"))
+					}
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					close(ended)
+				case "/connections":
+					tables.Add(1)
+					_, _ = w.Write([]byte(`{"uploadTotal":123,"downloadTotal":456,"connections":[{"metadata":{"network":"udp"}}]}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			})
+			defer s.closeControlAPI()
+			overviewManagerFixture(t, engine, s)
+			if _, _, err := routerCoreOverview(60, 30); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				s.statsMu.Lock()
+				ready := !s.traffic.at.IsZero()
+				if ready {
+					s.statsNextAt = time.Time{}
+				}
+				s.statsMu.Unlock()
+				if ready {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("traffic stream did not publish a sample")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			for range 8 {
+				value, _, err := routerCoreOverview(60, 30)
+				if err != nil || value.UploadRate != 12 || value.DownloadRate != 34 || value.ActiveConnections != 1 || value.UDPSessions != 1 {
+					t.Fatalf("wrong sample: %+v, %v", value, err)
+				}
+				if engine == "sing-box" && (value.UploadTotal != 123 || !value.TotalsAt.Equal(value.ConnectionsAt)) {
+					t.Fatalf("sing-box totals were estimated: %+v", value)
+				}
+			}
+			s.statsMu.Lock()
+			delay := time.Until(s.statsNextAt)
+			s.statsMu.Unlock()
+			if traffic.Load() != 1 || tables.Load() != 2 || delay < 9*time.Second {
+				t.Fatalf("traffic=%d tables=%d next=%s", traffic.Load(), tables.Load(), delay)
+			}
+			s.closeControlAPI()
+			select {
+			case <-ended:
+			case <-time.After(2 * time.Second):
+				t.Fatal("closing the session left the traffic stream open")
 			}
 		})
 	}

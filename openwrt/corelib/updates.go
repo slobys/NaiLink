@@ -34,7 +34,11 @@ func CoreBinaryIdentity(binary string) string {
 		return "missing"
 	}
 	receipt, err := Read(ReceiptPath(binary), 4096)
-	return Fingerprint([]any{st.Size(), st.ModTime().UnixNano(), st.Mode(), string(receipt), err != nil})
+	stat, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "unknown"
+	}
+	return Fingerprint([]any{stat.Dev, stat.Ino, stat.Ctim, st.Size(), st.ModTime().UnixNano(), st.Mode(), string(receipt), err != nil})
 }
 func LockBinary(binary string, exclusive bool) (*os.File, error) {
 	f, err := os.OpenFile(binary+".update.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)

@@ -157,6 +157,8 @@ export function useGeneralQuery() {
 
 export interface TrafficOverviewQueryData {
   updatedAt: string
+  connectionsAt?: string | null
+  totalsAt?: string | null
   uploadRate: number
   downloadRate: number
   uploadTotal: string
@@ -204,6 +206,7 @@ export function useTrafficOverviewQuery(
             general {
               runtimeOverview(windowSec: $windowSec, maxPoints: $maxPoints) {
                 updatedAt
+                ${routerMode ? 'connectionsAt totalsAt' : ''}
                 uploadRate
                 downloadRate
                 uploadTotal

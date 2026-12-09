@@ -2,16 +2,101 @@
 package dae
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"time"
+
+	"github.com/daeuniverse/dae-wing/routercore"
 )
 
 type routerConnectionTotals struct {
 	Upload, Download uint64
 	Connections, UDP int
+}
+
+type routerTrafficFrame struct {
+	Up        *uint64 `json:"up"`
+	Down      *uint64 `json:"down"`
+	UpTotal   *uint64 `json:"upTotal"`
+	DownTotal *uint64 `json:"downTotal"`
+}
+
+// The caller holds statsMu while using the feed. One stream is shared by all
+// dashboard tabs and only stays open while statistics are being requested.
+type routerTrafficFeed struct {
+	frame                    routerTrafficFrame
+	at, wantedUntil, retryAt time.Time
+	running                  bool
+}
+
+func (s *routerSingBoxSession) wantTraffic(now time.Time) {
+	s.traffic.wantedUntil = now.Add(8 * time.Second)
+	if !s.traffic.running && !now.Before(s.traffic.retryAt) {
+		s.traffic.running = true
+		go s.readTraffic()
+	}
+}
+
+func (s *routerSingBoxSession) readTraffic() {
+	idle := false
+	defer func() {
+		s.statsMu.Lock()
+		s.traffic.running = false
+		if !idle {
+			s.traffic.retryAt = time.Now().Add(15 * time.Second)
+			// Revert promptly to connection-based sampling if the stream fails.
+			if !s.traffic.at.IsZero() && s.statsError == nil {
+				s.statsNextAt = time.Now()
+			}
+		}
+		s.statsMu.Unlock()
+	}()
+	client, lifetime, err := s.controlAPIClient()
+	if err != nil {
+		return
+	}
+	streamClient := *client
+	streamClient.Timeout = 0
+	ctx, cancel := context.WithCancel(lifetime)
+	defer cancel()
+	watchdog := time.AfterFunc(4*time.Second, cancel)
+	defer watchdog.Stop()
+	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+routercore.SocksAddress(s.ports.API)+"/traffic", nil)
+	if err != nil {
+		return
+	}
+	request.Header.Set("Authorization", "Bearer "+s.ports.Secret)
+	response, err := streamClient.Do(request)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return
+	}
+	reader := bufio.NewScanner(response.Body)
+	reader.Buffer(make([]byte, 512), 4096)
+	for reader.Scan() {
+		var frame routerTrafficFrame
+		if json.Unmarshal(reader.Bytes(), &frame) != nil || frame.Up == nil || frame.Down == nil {
+			return
+		}
+		watchdog.Reset(4 * time.Second)
+		now := time.Now()
+		s.statsMu.Lock()
+		idle = !now.Before(s.traffic.wantedUntil)
+		if !idle {
+			s.traffic.frame, s.traffic.at = frame, now
+		}
+		s.statsMu.Unlock()
+		if idle {
+			return
+		}
+	}
 }
 
 func routerJSONEnd(decoder *json.Decoder) error {
@@ -175,6 +260,7 @@ func routerCoreOverview(windowSec, maxPoints int) (*RuntimeOverview, bool, error
 	s.statsMu.Lock()
 	defer s.statsMu.Unlock()
 	now := time.Now()
+	s.wantTraffic(now)
 	if !now.Before(s.statsNextAt) {
 		var connections routerConnectionTotals
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -185,35 +271,62 @@ func routerCoreOverview(windowSec, maxPoints int) (*RuntimeOverview, bool, error
 		})
 		cancel()
 		now = time.Now()
-		s.statsNextAt = now.Add(time.Second)
 		s.statsError = err
 		if err != nil {
 			s.statsNextAt = now.Add(5 * time.Second)
+			if !s.traffic.at.IsZero() && now.Sub(s.traffic.at) < 4*time.Second {
+				s.statsNextAt = now.Add(15 * time.Second)
+			}
 			if s.log != nil && (s.statsLogAt.IsZero() || now.Sub(s.statsLogAt) >= 30*time.Second) {
 				s.statsLogAt = now
 				s.log.WithField("core", name).WithField("code", err.Error()).Warn("Core runtime statistics unavailable; proxy configuration unchanged")
 			}
-			return nil, true, err
-		}
-		// Large tables are expensive for the native core to serialize too.
-		// Share one reduced sample between tabs.
-		if connections.Connections >= 8192 {
-			s.statsNextAt = now.Add(4 * time.Second)
-		} else if connections.Connections >= 2048 {
-			s.statsNextAt = now.Add(2 * time.Second)
-		}
-		next := &RuntimeOverview{UpdatedAt: now, UploadTotal: connections.Upload, DownloadTotal: connections.Download, ActiveConnections: connections.Connections, UDPSessions: connections.UDP}
-		if previous := s.stats; previous != nil {
-			seconds := now.Sub(previous.UpdatedAt).Seconds()
-			if next.UploadTotal >= previous.UploadTotal {
-				next.UploadRate = uint64(float64(next.UploadTotal-previous.UploadTotal) / seconds)
+		} else {
+			interval := time.Second
+			if connections.Connections >= 8192 {
+				interval = 4 * time.Second
+			} else if connections.Connections >= 2048 {
+				interval = 2 * time.Second
 			}
-			if next.DownloadTotal >= previous.DownloadTotal {
-				next.DownloadRate = uint64(float64(next.DownloadTotal-previous.DownloadTotal) / seconds)
+			if !s.traffic.at.IsZero() && now.Sub(s.traffic.at) < 4*time.Second {
+				interval *= 10
 			}
+			s.statsNextAt = now.Add(interval)
+			next := &RuntimeOverview{UpdatedAt: now, ConnectionsAt: now, TotalsAt: now, UploadTotal: connections.Upload, DownloadTotal: connections.Download, ActiveConnections: connections.Connections, UDPSessions: connections.UDP}
+			if previous := s.stats; previous != nil {
+				seconds := now.Sub(previous.UpdatedAt).Seconds()
+				if next.UploadTotal >= previous.UploadTotal {
+					next.UploadRate = uint64(float64(next.UploadTotal-previous.UploadTotal) / seconds)
+				}
+				if next.DownloadTotal >= previous.DownloadTotal {
+					next.DownloadRate = uint64(float64(next.DownloadTotal-previous.DownloadTotal) / seconds)
+				}
+			}
+			s.stats = next
 		}
-		s.stats = next
-		s.samples = append(s.samples, RuntimeTrafficSample{Timestamp: now, UploadRate: next.UploadRate, DownloadRate: next.DownloadRate})
+	}
+	result := RuntimeOverview{}
+	if s.stats != nil {
+		result = *s.stats
+	}
+	if !s.traffic.at.IsZero() && (now.Sub(s.traffic.at) < 4*time.Second || s.traffic.at.After(result.UpdatedAt)) {
+		rates := s.traffic.frame
+		result.UploadRate, result.DownloadRate = *rates.Up, *rates.Down
+		if s.traffic.at.After(result.UpdatedAt) {
+			result.UpdatedAt = s.traffic.at
+		}
+	}
+	// sing-box supplies rates only. Keep its last measured totals with
+	// their timestamp instead of estimating them from sampled rates.
+	if rates := s.traffic.frame; rates.UpTotal != nil && rates.DownTotal != nil && s.traffic.at.After(result.TotalsAt) {
+		result.UploadTotal, result.DownloadTotal = *rates.UpTotal, *rates.DownTotal
+		result.TotalsAt = s.traffic.at
+	}
+	if result.UpdatedAt.IsZero() {
+		return nil, true, s.statsError
+	}
+	if len(s.samples) == 0 || result.UpdatedAt.After(s.samples[len(s.samples)-1].Timestamp) {
+		s.samples = append(s.samples, RuntimeTrafficSample{Timestamp: result.UpdatedAt, UploadRate: result.UploadRate, DownloadRate: result.DownloadRate})
 		first := 0
 		for first < len(s.samples) && (now.Sub(s.samples[first].Timestamp) > time.Hour || len(s.samples)-first > 7200) {
 			first++
@@ -222,10 +335,6 @@ func routerCoreOverview(windowSec, maxPoints int) (*RuntimeOverview, bool, error
 			s.samples = append([]RuntimeTrafficSample(nil), s.samples[first:]...)
 		}
 	}
-	if s.statsError != nil {
-		return nil, true, s.statsError
-	}
-	result := *s.stats
 	if windowSec < 1 {
 		windowSec = 60
 	}

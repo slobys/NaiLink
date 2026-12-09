@@ -142,8 +142,8 @@ func (m *maintenanceManager) coreStatus() *coreMaintenanceStatus {
 		mhInstalled = true
 	}
 	status.Engines = map[string]optionalCoreStatus{
-		"sing-box": {Installed: status.Installed, Supported: supported, Version: m.installedCoreVersion("sing-box"), BundledVersion: routercore.SingBoxVersion, Update: m.checkedUpdate("sing-box")},
-		"mihomo":   {Installed: mhInstalled, Supported: mhSupported, Version: m.installedCoreVersion("mihomo"), BundledVersion: routercore.ReviewedMihomoVersion, Update: m.checkedUpdate("mihomo")},
+		"sing-box": {Installed: status.Installed, Supported: supported, Version: m.reportedCoreVersion("sing-box", m.corePath()), BundledVersion: routercore.SingBoxVersion, Update: m.checkedUpdate("sing-box")},
+		"mihomo":   {Installed: mhInstalled, Supported: mhSupported, Version: m.reportedCoreVersion("mihomo", m.mihomoPath()), BundledVersion: routercore.ReviewedMihomoVersion, Update: m.checkedUpdate("mihomo")},
 	}
 	var saved storedCorePlan
 	if readMaintenanceJSON(filepath.Join(m.stateDir, "core-plan.json"), &saved) == nil && m.now().Unix()-saved.Checked <= 600 && saved.Checked <= m.now().Unix()+60 {

@@ -302,6 +302,7 @@ type routerSingBoxSession struct {
 	statsNextAt   time.Time
 	statsLogAt    time.Time
 	statsError    error
+	traffic       routerTrafficFeed
 	samples       []RuntimeTrafficSample
 }
 

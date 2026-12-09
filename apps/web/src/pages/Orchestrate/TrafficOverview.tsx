@@ -229,6 +229,8 @@ export function TrafficOverview({ compact = false }: { compact?: boolean }) {
 
   const sessionTraffic = splitFormattedBytes(latestSample.uploadTotal + latestSample.downloadTotal)
   const available = !!runtimeOverview
+  const hasConnections = available && (!routerMode || !!runtimeOverview.connectionsAt)
+  const hasTotals = available && (!routerMode || !!runtimeOverview.totalsAt)
   return (
     <div className={cn('traffic-overview', compact ? 'traffic-overview-compact' : 'space-y-4')}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -301,7 +303,7 @@ export function TrafficOverview({ compact = false }: { compact?: boolean }) {
         <TrafficMetricCard
           compact={compact}
           title={t('trafficOverview.activeConnections')}
-          amount={available ? latestSample.activeConnections.toLocaleString() : '—'}
+          amount={hasConnections ? latestSample.activeConnections.toLocaleString() : '—'}
           unit={t('trafficOverview.connectionsUnit')}
           icon={<Link2 aria-hidden="true" className="h-4 w-4" />}
           colorVar="var(--primary)"
@@ -309,15 +311,27 @@ export function TrafficOverview({ compact = false }: { compact?: boolean }) {
         <TrafficMetricCard
           compact={compact}
           title={t(compact ? 'panel.totalTrafficShort' : 'panel.totalTraffic')}
-          amount={available ? sessionTraffic.amount : '—'}
-          unit={available ? sessionTraffic.unit : ''}
+          amount={hasTotals ? sessionTraffic.amount : '—'}
+          unit={hasTotals ? sessionTraffic.unit : ''}
           icon={<Download aria-hidden="true" className="h-4 w-4" />}
           colorVar="var(--chart-3)"
         />
       </div>
       {runtimeOverview?.updatedAt && (
-        <p className="text-xs text-muted-foreground">
-          {t('panel.freshness', { time: new Date(runtimeOverview.updatedAt).toLocaleTimeString() })}
+        <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+          <span>{t('panel.freshness', { time: new Date(runtimeOverview.updatedAt).toLocaleTimeString() })}</span>
+          {runtimeOverview.connectionsAt && runtimeOverview.connectionsAt !== runtimeOverview.updatedAt && (
+            <span>
+              {t('trafficOverview.connectionsAt', {
+                time: new Date(runtimeOverview.connectionsAt).toLocaleTimeString(),
+              })}
+            </span>
+          )}
+          {runtimeOverview.totalsAt && runtimeOverview.totalsAt !== runtimeOverview.updatedAt && (
+            <span>
+              {t('trafficOverview.totalsAt', { time: new Date(runtimeOverview.totalsAt).toLocaleTimeString() })}
+            </span>
+          )}
         </p>
       )}
       {trendsOpen && (
@@ -374,19 +388,19 @@ export function TrafficOverview({ compact = false }: { compact?: boolean }) {
               {[
                 [
                   t('trafficOverview.totalUpload'),
-                  available ? uploadTotalDisplay.amount : '—',
-                  available ? uploadTotalDisplay.unit : '',
+                  hasTotals ? uploadTotalDisplay.amount : '—',
+                  hasTotals ? uploadTotalDisplay.unit : '',
                   <Upload key="upload" className="h-3.5 w-3.5" />,
                 ],
                 [
                   t('trafficOverview.totalDownload'),
-                  available ? downloadTotalDisplay.amount : '—',
-                  available ? downloadTotalDisplay.unit : '',
+                  hasTotals ? downloadTotalDisplay.amount : '—',
+                  hasTotals ? downloadTotalDisplay.unit : '',
                   <Download key="download" className="h-3.5 w-3.5" />,
                 ],
                 [
                   t('trafficOverview.udpSessions'),
-                  available ? latestSample.udpSessions.toLocaleString() : '—',
+                  hasConnections ? latestSample.udpSessions.toLocaleString() : '—',
                   t('trafficOverview.sessionsUnit'),
                   <Radio key="udp" className="h-3.5 w-3.5" />,
                 ],

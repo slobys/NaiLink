@@ -309,6 +309,21 @@ subprocess.run(['nft','-f','-'],input=body.encode(),check=True)
         gql('mutation{switchCore(target:"'+args.target_core+'",revision:'+json.dumps(plan["revision"])+')}')
         assert gql('{nodeLatencies(ids:'+json.dumps(node_ids)+'){alive}}')['nodeLatencies']==[], 'results from the previous core leaked'
         traffic(args.target_core);assert digest_database(config/"wing.db")==before,"switch modified user tables"
+        # A fresh rate without a fresh connection snapshot proves this is the
+        # native traffic stream rather than the compatibility fallback.
+        runtime_query = '{general{runtimeOverview(windowSec:60,maxPoints:10){updatedAt connectionsAt totalsAt uploadTotal downloadTotal activeConnections}}}'
+        for _ in range(20):
+            sample = gql(runtime_query)['general']['runtimeOverview']
+            if sample['connectionsAt'] and sample['updatedAt'] > sample['connectionsAt']:
+                if args.target_core == 'mihomo':
+                    assert sample['totalsAt'] == sample['updatedAt'], sample
+                else:
+                    assert sample['totalsAt'] == sample['connectionsAt'], sample
+                print('PASS native traffic sampled independently of the connection table:', args.target_core, flush=True)
+                break
+            time.sleep(.25)
+        else:
+            raise AssertionError('the native traffic feed did not provide a fresh sample')
         if args.mode=='tproxy':
             assert not any(link['ifname']=='nailink0' for link in json.loads(run('ip','-j','link'))),'TPROXY unexpectedly created a TUN'
             state=json.loads((config/'cores/state.json').read_text());assert state['mode']=='tproxy',state

@@ -335,6 +335,8 @@
   "node": "Node",
   "node connectivity check": "Node Connectivity Check",
   "trafficOverview": {
+    "connectionsAt": "Connections sampled at {{time}}",
+    "totalsAt": "Traffic totals updated at {{time}}",
     "chartLoadFailed": "Could not load the traffic chart. Refresh the page to retry.",
     "title": "Traffic Statistics",
     "description": "Rolling uplink and downlink overview with a switchable time window.",

@@ -131,6 +131,35 @@ func (m *maintenanceManager) installedCoreVersion(engine string) string {
 	}
 	return ""
 }
+
+// Each LuCI status request invokes a fresh helper process. Cache only the
+// verified display value across requests; installation and startup still
+// independently validate the executable and receipt.
+func (m *maintenanceManager) reportedCoreVersion(engine, binary string) string {
+	key := routercore.CoreBinaryIdentity(binary)
+	if key == "missing" || key == "unknown" {
+		return ""
+	}
+	path := filepath.Join(m.stateDir, "core-version-"+engine+".json")
+	var cached struct {
+		Adapter  int    `json:"adapter"`
+		Identity string `json:"identity"`
+		Version  string `json:"version"`
+	}
+	if readMaintenanceJSON(path, &cached) == nil && cached.Adapter == routercore.AdapterRevision &&
+		cached.Identity == key && routercore.ValidCoreVersion(engine, cached.Version) {
+		return cached.Version
+	}
+	version := m.installedCoreVersion(engine)
+	if routercore.CoreBinaryIdentity(binary) != key {
+		return ""
+	}
+	if version != "" {
+		cached.Adapter, cached.Identity, cached.Version = routercore.AdapterRevision, key, version
+		_ = writeMaintenanceJSON(path, cached)
+	}
+	return version
+}
 func validateCoreCatalog(c coreUpdateCatalog, engine, arch string) (checkedCoreUpdate, error) {
 	if c.Schema != 1 || !coreReleaseTag.MatchString(c.Release) {
 		return checkedCoreUpdate{}, errors.New("invalid_release")

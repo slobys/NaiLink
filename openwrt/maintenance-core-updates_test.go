@@ -72,6 +72,49 @@ func TestCoreUpdateCatalogBindings(t *testing.T) {
 		t.Fatal("accepted unsupported ABI")
 	}
 }
+
+func TestCoreStatusReusesOnlyUnchangedVerifiedVersion(t *testing.T) {
+	m := maintenanceFixture(t)
+	m.coreBinary = filepath.Join(coreUpdatePrivateDir(t), "sing-box")
+	if err := os.WriteFile(m.coreBinary, []byte("old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(m.coreBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	m.run = func(context.Context, ...string) ([]byte, error) {
+		calls++
+		return []byte("sing-box version " + routercore.SingBoxVersion + "\n"), nil
+	}
+	for range 4 {
+		// A fresh helper must see the same result without a per-process cache.
+		other := *m
+		if got := other.coreStatus().Engines["sing-box"].Version; got != routercore.SingBoxVersion {
+			t.Fatal(got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("polled version %d times", calls)
+	}
+	if err := os.WriteFile(m.coreBinary, []byte("new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(m.coreBinary, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.reportedCoreVersion("sing-box", m.coreBinary)
+	if calls != 2 {
+		t.Fatal("same-size replacement with preserved mtime reused cached verification")
+	}
+	if err := os.WriteFile(routercore.ReceiptPath(m.coreBinary), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.reportedCoreVersion("sing-box", m.coreBinary); got != "" || calls != 3 {
+		t.Fatalf("changed receipt reused cached version: %q, %d probes", got, calls)
+	}
+}
 func TestCoreUpdateCheckStoresFailureInsteadOfStaleSuccess(t *testing.T) {
 	m := maintenanceFixture(t)
 	c := updateCatalogFixture(t)

@@ -20,6 +20,8 @@ type RuntimeTrafficSample struct {
 
 type RuntimeOverview struct {
 	UpdatedAt         time.Time
+	ConnectionsAt     time.Time
+	TotalsAt          time.Time
 	UploadRate        uint64
 	DownloadRate      uint64
 	UploadTotal       uint64
@@ -56,6 +58,8 @@ func GetRuntimeOverview(windowSec int, maxPoints int) (*RuntimeOverview, error) 
 
 	return &RuntimeOverview{
 		UpdatedAt:         snapshot.UpdatedAt,
+		ConnectionsAt:     snapshot.UpdatedAt,
+		TotalsAt:          snapshot.UpdatedAt,
 		UploadRate:        snapshot.UploadRate,
 		DownloadRate:      snapshot.DownloadRate,
 		UploadTotal:       snapshot.UploadTotal,
