@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/daeuniverse/dae-wing/routercore"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -84,6 +85,7 @@ type maintenanceManager struct {
 	fetch                                                               func(context.Context, string, string, int64) error
 	run                                                                 func(context.Context, ...string) ([]byte, error)
 	graph                                                               func(context.Context, string, any) error
+	conntrackAvailable                                                  func() bool
 	now                                                                 func() time.Time
 }
 
@@ -91,7 +93,7 @@ func newMaintenance(configDir string) *maintenanceManager {
 	m := &maintenanceManager{stateDir: "/var/run/daed-maintenance", configDir: configDir,
 		versionFile: "/usr/share/daed-router/version", lockFile: "/var/lock/daed-maintenance.lock",
 		installLock: "/var/lock/daed-install.lock", initScript: "/usr/libexec/daed/nailink-maintenance", now: time.Now,
-		fetch: maintenanceDownload, run: maintenanceCommand}
+		fetch: maintenanceDownload, run: maintenanceCommand, conntrackAvailable: routercore.ConntrackNetlinkAvailable}
 	m.graph = m.graphQL
 	return m
 }

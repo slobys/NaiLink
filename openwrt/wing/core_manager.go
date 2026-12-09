@@ -2,12 +2,15 @@
 package dae
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,6 +66,52 @@ var routerCoreGlobal struct {
 	lock      *os.File
 }
 
+const coreSnapshotLimit = 16 << 20
+
+func init() {
+	// Group policies and fallbacks are interface values with these concrete types.
+	gob.Register(&config_parser.Function{})
+	gob.Register([]*config_parser.Function{})
+}
+
+func writeRouterCoreSnapshot(root string, conf *daeConfig.Config) error {
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(conf); err != nil {
+		return err
+	}
+	if buf.Len() > coreSnapshotLimit {
+		return errors.New("core_snapshot_failed")
+	}
+	return routercore.Write(filepath.Join(routercore.Root(root), "previous.gob"), buf.Bytes())
+}
+
+func readRouterCoreSnapshot(root string) (*daeConfig.Config, error) {
+	dir := routercore.Root(root)
+	data, err := routercore.Read(filepath.Join(dir, "previous.gob"), coreSnapshotLimit)
+	if err == nil {
+		var conf daeConfig.Config
+		if gob.NewDecoder(bytes.NewReader(data)).Decode(&conf) != nil {
+			return nil, errors.New("core_recovery_snapshot_invalid")
+		}
+		return &conf, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, errors.New("core_recovery_snapshot_invalid")
+	}
+	data, err = routercore.Read(filepath.Join(dir, "previous.dae"), coreSnapshotLimit)
+	if err != nil {
+		return nil, errors.New("core_recovery_snapshot_missing")
+	}
+	sections, err := config_parser.Parse(string(data))
+	if err == nil {
+		var conf *daeConfig.Config
+		if conf, err = daeConfig.New(sections); err == nil {
+			return conf, nil
+		}
+	}
+	return nil, errors.New("core_recovery_snapshot_invalid")
+}
+
 func InitializeRouterCores(root string) error {
 	lock, err := routerCoreManagerLock(root)
 	if err != nil {
@@ -88,19 +137,12 @@ func InitializeRouterCores(root string) error {
 	}
 	var recovered *daeConfig.Config
 	if state.Phase == "switching" || state.Phase == "rollback_failed" {
-		data, err := routercore.Read(filepath.Join(routercore.Root(root), "previous.dae"), 16<<20)
-		if err != nil {
-			return errors.New("core_recovery_snapshot_missing")
-		}
-		sections, err := config_parser.Parse(string(data))
-		if err != nil {
-			return errors.New("core_recovery_snapshot_invalid")
-		}
-		recovered, err = daeConfig.New(sections)
-		if err != nil {
-			return errors.New("core_recovery_snapshot_invalid")
-		}
-		if !state.Running {
+		if state.Running {
+			recovered, err = readRouterCoreSnapshot(root)
+			if err != nil {
+				return err
+			}
+		} else {
 			recovered = EmptyConfig
 		}
 	}
@@ -227,11 +269,23 @@ func (m *routerCoreManager) plan(ctx context.Context, target string, modes ...st
 		}
 	}
 	if err := m.preflight(ctx, target); err != nil {
-		result.Problems = append(result.Problems, err.Error())
-	}
-	if target != "dae" && mode == "tproxy" && !m.dry && len(result.Problems) == 0 {
-		if err := routerTProxyPreflight(ctx, conf); err != nil {
+		switch err.Error() {
+		case "tproxy_modules_unavailable", "core_tun_unavailable":
+			result.Dependencies = append(result.Dependencies, err.Error())
+		default:
 			result.Problems = append(result.Problems, err.Error())
+		}
+	}
+	if target != "dae" && !m.dry && len(result.Problems) == 0 && !routercore.ConntrackNetlinkAvailable() {
+		result.Dependencies = append(result.Dependencies, "core_conntrack_unavailable")
+	}
+	if target != "dae" && mode == "tproxy" && !m.dry && len(result.Problems) == 0 && !slices.Contains(result.Dependencies, "tproxy_modules_unavailable") {
+		if err := routerTProxyPreflight(ctx, conf); err != nil {
+			if err.Error() == "tproxy_bridge_unsupported" {
+				result.Dependencies = append(result.Dependencies, err.Error())
+			} else {
+				result.Problems = append(result.Problems, err.Error())
+			}
 		}
 	}
 	if len(result.Problems) == 0 && target != "dae" {
@@ -239,7 +293,7 @@ func (m *routerCoreManager) plan(ctx context.Context, target string, modes ...st
 			result.Problems = append(result.Problems, err.Error())
 		}
 	}
-	result.Compatible = len(result.Problems) == 0
+	result.Compatible = len(result.Problems) == 0 && len(result.Dependencies) == 0
 	return result
 }
 func routerCurrentGeodataIdentity(dirs []string) []any {
@@ -426,13 +480,10 @@ func (m *routerCoreManager) switchWithUpdate(ctx context.Context, target string,
 	if !update && oldState.Current == target && routercore.CoreMode(oldState.Mode) == mode {
 		return nil
 	}
-	snapshot, err := conf.Marshal(2)
-	if err != nil {
+	if err := writeRouterCoreSnapshot(m.root, conf); err != nil {
 		return errors.New("core_snapshot_failed")
 	}
-	if err = routercore.Write(filepath.Join(routercore.Root(m.root), "previous.dae"), snapshot); err != nil {
-		return errors.New("core_snapshot_failed")
-	}
+	var err error
 	pending := routercore.State{Mode: oldState.Mode, PreviousMode: oldState.Mode, TargetMode: mode, Current: oldState.Current, Previous: oldState.Current, Target: target, Phase: "switching", Running: conf != EmptyConfig}
 	if len(operation) > 0 {
 		pending.Operation = operation[0]
@@ -804,18 +855,14 @@ func (m *routerCoreManager) recoverExited() error {
 	m.mu.RLock()
 	state, conf := m.state, m.conf
 	m.mu.RUnlock()
-	snapshot, err := conf.Marshal(2)
-	if err != nil {
-		return err
-	}
-	if err = routercore.Write(filepath.Join(routercore.Root(m.root), "previous.dae"), snapshot); err != nil {
+	if err := writeRouterCoreSnapshot(m.root, conf); err != nil {
 		return err
 	}
 	state.Previous, state.Target, state.Phase, state.Running = state.Current, state.Current, "switching", conf != EmptyConfig
 	// This is a restart of the current core and mode, not a rollback to the
 	// selection that preceded the last successful switch.
 	state.PreviousMode, state.TargetMode = state.Mode, state.Mode
-	if err = m.save(state, "recovering"); err != nil {
+	if err := m.save(state, "recovering"); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), routerCoreStartTimeout(conf))

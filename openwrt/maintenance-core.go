@@ -16,8 +16,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/daeuniverse/dae-wing/routercore"
 )
@@ -30,7 +32,7 @@ func coreMaintenanceCode(message string) string {
 			return message
 		}
 	}
-	for _, code := range []string{"invalid_core_mode", "tproxy_tor_unsupported", "tproxy_environment_unsupported", "core_tun_unavailable", "tproxy_fw4_required", "tproxy_bridge_unsupported", "tproxy_bridge_rpf", "tproxy_bridge_vlan_unsupported"} {
+	for _, code := range []string{"invalid_core_mode", "tproxy_tor_unsupported", "tproxy_environment_unsupported", "core_tun_unavailable", "tproxy_modules_unavailable", "core_conntrack_unavailable", "tproxy_fw4_required", "tproxy_bridge_unsupported", "tproxy_bridge_rpf", "tproxy_bridge_vlan_unsupported"} {
 		if strings.Contains(message, code) {
 			return code
 		}
@@ -195,19 +197,9 @@ func (m *maintenanceManager) maintainCore(ctx context.Context, job *maintenanceJ
 		modeArgument = `,mode:"` + mode + `"`
 	}
 	if strings.HasPrefix(job.Action, "core_check_") {
-		var reply struct {
-			CorePlan string `json:"corePlan"`
-		}
-		query := `{corePlan(target:"` + target + `"` + modeArgument + `)}`
-		if err = m.graph(ctx, query, &reply); err != nil {
-			if err.Error() == "apply_failed" {
-				return errors.New("core_request_failed")
-			}
+		plan, err := m.corePlan(ctx, target, mode, modeArgument)
+		if err != nil {
 			return err
-		}
-		var plan routercore.Plan
-		if json.Unmarshal([]byte(reply.CorePlan), &plan) != nil || plan.Target != target || mode != "" && plan.Mode != mode || !routercore.ValidRevision(plan.Revision) {
-			return errors.New("backend_unavailable")
 		}
 		if err = writeMaintenanceJSON(filepath.Join(m.stateDir, "core-plan.json"), storedCorePlan{plan, m.now().Unix()}); err != nil {
 			return errors.New("state_failed")
@@ -216,8 +208,33 @@ func (m *maintenanceManager) maintainCore(ctx context.Context, job *maintenanceJ
 		return nil
 	}
 	var saved storedCorePlan
-	if readMaintenanceJSON(filepath.Join(m.stateDir, "core-plan.json"), &saved) != nil || saved.Plan.Target != target || mode != "" && saved.Plan.Mode != mode || !saved.Plan.Compatible || !routercore.ValidRevision(saved.Plan.Revision) || m.now().Unix()-saved.Checked > 600 || saved.Checked > m.now().Unix()+60 {
+	if readMaintenanceJSON(filepath.Join(m.stateDir, "core-plan.json"), &saved) != nil || saved.Plan.Target != target || mode != "" && saved.Plan.Mode != mode || !coreSwitchable(saved.Plan) || !routercore.ValidRevision(saved.Plan.Revision) || m.now().Unix()-saved.Checked > 600 || saved.Checked > m.now().Unix()+60 {
 		return errors.New("check_required")
+	}
+	plan, err := m.corePlan(ctx, target, mode, modeArgument)
+	if err != nil {
+		return err
+	}
+	if plan.Revision != saved.Plan.Revision {
+		return errors.New("core_configuration_changed")
+	}
+	if !coreSwitchable(plan) {
+		return errors.New("core_incompatible")
+	}
+	if len(plan.Dependencies) > 0 {
+		if err = m.prepareCoreDependency(ctx, job, plan.Mode, plan.Dependencies...); err != nil {
+			return err
+		}
+		plan, err = m.corePlan(ctx, target, mode, modeArgument)
+		if err != nil {
+			return err
+		}
+		if plan.Revision != saved.Plan.Revision {
+			return errors.New("core_configuration_changed")
+		}
+		if !plan.Compatible {
+			return errors.New("core_dependency_failed")
+		}
 	}
 	if err = m.save(job, "switching"); err != nil {
 		return err
@@ -227,6 +244,10 @@ func (m *maintenanceManager) maintainCore(ctx context.Context, job *maintenanceJ
 	}
 	query := `mutation {switchCore(target:"` + target + `",revision:"` + saved.Plan.Revision + `",operation:"` + job.ID + `"` + modeArgument + `)}`
 	if err = m.graph(ctx, query, &result); err != nil {
+		state, readErr := routercore.ReadState(m.configDir)
+		if readErr == nil && state.Phase == "rollback_failed" && state.Operation == job.ID && state.Target == target {
+			return m.recoverCoreSwitch(ctx, job, state)
+		}
 		if err.Error() == "apply_failed" {
 			return errors.New("core_request_failed")
 		}
@@ -238,50 +259,134 @@ func (m *maintenanceManager) maintainCore(ctx context.Context, job *maintenanceJ
 	return nil
 }
 
+func (m *maintenanceManager) corePlan(ctx context.Context, target, mode, modeArgument string) (routercore.Plan, error) {
+	var reply struct {
+		CorePlan string `json:"corePlan"`
+	}
+	query := `{corePlan(target:"` + target + `"` + modeArgument + `)}`
+	var plan routercore.Plan
+	if err := m.graph(ctx, query, &reply); err != nil {
+		if err.Error() == "apply_failed" {
+			return plan, errors.New("core_request_failed")
+		}
+		return plan, err
+	}
+	if json.Unmarshal([]byte(reply.CorePlan), &plan) != nil || plan.Target != target || mode != "" && plan.Mode != mode || !routercore.ValidMode(plan.Mode) || !routercore.ValidRevision(plan.Revision) {
+		return plan, errors.New("backend_unavailable")
+	}
+	return plan, nil
+}
+
+func coreSwitchable(plan routercore.Plan) bool {
+	return plan.Compatible || (plan.Target != "dae" && plan.Installed && len(plan.Problems) == 0 && len(plan.Dependencies) > 0)
+}
+
+func (m *maintenanceManager) recoverCoreSwitch(ctx context.Context, job *maintenanceJob, state routercore.State) error {
+	if err := m.save(job, "recovering"); err != nil {
+		return err
+	}
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
+	defer cancel()
+	// The daemon startup owns cleanup and reloads the exact pre-switch snapshot.
+	if _, err := m.run(recovery, "/etc/init.d/daed", "restart"); err != nil {
+		return errors.New("core_rollback_failed")
+	}
+	for {
+		var reply struct {
+			CoreStatus string `json:"coreStatus"`
+		}
+		var status struct {
+			routercore.State
+			Runtime string `json:"runtime"`
+		}
+		probe, done := context.WithTimeout(recovery, 2*time.Second)
+		err := m.graph(probe, "{coreStatus}", &reply)
+		done()
+		if err == nil && json.Unmarshal([]byte(reply.CoreStatus), &status) == nil &&
+			status.Operation == job.ID && status.Phase == "rolled_back" && status.Runtime == "ready" &&
+			status.Current == state.Previous && routercore.CoreMode(status.Mode) == routercore.CoreMode(state.PreviousMode) {
+			return errors.New("core_rolled_back")
+		}
+		select {
+		case <-recovery.Done():
+			return errors.New("core_rollback_failed")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // Installing a matching module does not stop the selected engine. Refuse a
 // solver plan that replaces existing packages (especially the running kernel).
-func (m *maintenanceManager) prepareCoreDependency(ctx context.Context, job *maintenanceJob, mode string) error {
-	pkg, module := "kmod-tun", "tun"
-	var extra []string
-	if mode == "tproxy" {
-		pkg, module = "kmod-nft-tproxy", "nft_tproxy"
-		extra = []string{"kmod-nft-bridge"}
-	} else if mode != "tun" {
+func (m *maintenanceManager) prepareCoreDependency(ctx context.Context, job *maintenanceJob, mode string, needs ...string) error {
+	if mode != "tproxy" && mode != "tun" {
 		return errors.New("invalid_core_mode")
 	}
 	if err := m.save(job, "dependencies"); err != nil {
 		return err
 	}
-	manager, check, install := "", []string{}, []string{}
-	if _, err := exec.LookPath("opkg"); err == nil {
-		manager = "opkg"
-		check = []string{"opkg", "--noaction", "install", pkg}
-		install = []string{"opkg", "install", pkg}
-	} else if _, err = exec.LookPath("apk"); err == nil {
-		manager = "apk"
-		check = []string{"apk", "add", "--simulate", pkg}
-		install = []string{"apk", "add", pkg}
+	type dependency struct{ pkg, module string }
+	var required []dependency
+	if mode == "tun" && (len(needs) == 0 || slices.Contains(needs, "core_tun_unavailable")) {
+		required = append(required, dependency{"kmod-tun", "tun"})
 	}
-	if manager == "" {
+	if mode == "tproxy" && (len(needs) == 0 || slices.Contains(needs, "tproxy_modules_unavailable")) {
+		required = append(required, dependency{"kmod-nft-tproxy", "nft_tproxy"})
+	}
+	// A bridge probe can only run after the TPROXY module is available.
+	if mode == "tproxy" && (len(needs) == 0 || slices.Contains(needs, "tproxy_modules_unavailable") || slices.Contains(needs, "tproxy_bridge_unsupported")) {
+		required = append(required, dependency{"kmod-nft-bridge", "nft_meta_bridge"})
+	}
+	if !m.conntrackAvailable() {
+		required = append(required, dependency{"kmod-nf-conntrack-netlink", "nf_conntrack_netlink"})
+	}
+	var packages, modules []string
+	for _, dep := range required {
+		if _, err := m.run(ctx, "modprobe", dep.module); err != nil {
+			packages = append(packages, dep.pkg)
+			modules = append(modules, dep.module)
+		}
+	}
+	if len(packages) > 0 {
+		if err := m.installCoreDependencies(ctx, packages, modules); err != nil {
+			return err
+		}
+	}
+	if !m.conntrackAvailable() {
 		return errors.New("core_dependency_failed")
 	}
-	check = append(check, extra...)
-	install = append(install, extra...)
+	return nil
+}
+
+func (m *maintenanceManager) installCoreDependencies(ctx context.Context, packages, modules []string) error {
+	var refresh, check, install []string
+	if _, err := exec.LookPath("opkg"); err == nil {
+		refresh = []string{"opkg", "update"}
+		check = []string{"opkg", "--noaction", "install"}
+		install = []string{"opkg", "install"}
+	} else if _, err = exec.LookPath("apk"); err == nil {
+		refresh = []string{"apk", "update"}
+		check = []string{"apk", "add", "--simulate"}
+		install = []string{"apk", "add"}
+	} else {
+		return errors.New("core_dependency_failed")
+	}
+	check = append(check, packages...)
+	install = append(install, packages...)
 	plan, err := m.run(ctx, check...)
+	if err != nil {
+		if _, refreshErr := m.run(ctx, refresh...); refreshErr == nil {
+			plan, err = m.run(ctx, check...)
+		}
+	}
 	if err != nil || !safeCoreDependencyPlan(plan) {
 		return errors.New("core_dependency_failed")
 	}
 	if _, err = m.run(ctx, install...); err != nil {
 		return errors.New("core_dependency_failed")
 	}
-	if _, err = exec.LookPath("modprobe"); err == nil {
+	for _, module := range modules {
 		if _, err = m.run(ctx, "modprobe", module); err != nil {
 			return errors.New("core_dependency_failed")
-		}
-		if mode == "tproxy" {
-			if _, err = m.run(ctx, "modprobe", "nft_meta_bridge"); err != nil {
-				return errors.New("core_dependency_failed")
-			}
 		}
 	}
 	return nil

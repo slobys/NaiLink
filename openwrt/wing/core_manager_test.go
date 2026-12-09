@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/daeuniverse/dae-wing/routercore"
 	daeConfig "github.com/daeuniverse/dae/config"
 	"github.com/daeuniverse/dae/control"
+	"github.com/daeuniverse/dae/pkg/config_parser"
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 )
@@ -292,7 +294,7 @@ func TestRouterCoreTransactionalSwitch(t *testing.T) {
 			if data, _ := os.ReadFile(database); string(data) != "node-and-config-sentinel" {
 				t.Fatal("modified database")
 			}
-			if data, err := routercore.Read(filepath.Join(routercore.Root(root), "previous.dae"), 16<<20); err != nil || len(data) == 0 {
+			if data, err := routercore.Read(filepath.Join(routercore.Root(root), "previous.gob"), coreSnapshotLimit); err != nil || len(data) == 0 {
 				t.Fatal("lost recovery snapshot", err)
 			}
 		})
@@ -448,6 +450,27 @@ func TestRouterCoreInterruptedSwitchRestoresPreviousSelection(t *testing.T) {
 	}
 	if _, err = routerCoreManagerLock(root); err == nil {
 		t.Fatal("allowed two managers for one configuration")
+	}
+}
+
+func TestRouterCoreRecoveryPreservesLongRuleAndPolicy(t *testing.T) {
+	conf, dirs := coreFixtureConfig(t)
+	root := dirs[0]
+	match := &config_parser.Function{Name: "domain"}
+	for _, suffix := range []string{"one.invalid", "two.invalid", "three.invalid", "four.invalid", "five.invalid", "six.invalid", "seven.invalid"} {
+		match.Params = append(match.Params, &config_parser.Param{Key: "suffix", Val: suffix})
+	}
+	conf.Routing.Rules = append(conf.Routing.Rules, &config_parser.RoutingRule{AndFunctions: []*config_parser.Function{match}, Outbound: config_parser.Function{Name: "direct"}})
+	conf.Group[0].Policy = []*config_parser.Function{{Name: "fixed", Params: []*config_parser.Param{{Val: "0"}}}}
+	if err := writeRouterCoreSnapshot(root, conf); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := readRouterCoreSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Routing.Rules, conf.Routing.Rules) || !reflect.DeepEqual(restored.Group[0].Policy, conf.Group[0].Policy) || !reflect.DeepEqual(restored.Node, conf.Node) {
+		t.Fatal("recovery changed routing, policy, or node data")
 	}
 }
 

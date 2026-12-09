@@ -108,7 +108,8 @@ export function RouterCore() {
       (target === 'sing-box' && job.action === 'core_install_extra'))
       ? job
       : undefined
-  const ready = !!plan?.compatible && /^[a-f0-9]{64}$/i.test(plan.revision)
+  const needsDependencies = !!plan?.dependencies?.length && !plan.problems?.length
+  const ready = !!plan && (plan.compatible || needsDependencies) && /^[a-f0-9]{64}$/i.test(plan.revision)
   const blocked =
     busy ||
     pendingMutations > 0 ||
@@ -138,9 +139,13 @@ export function RouterCore() {
                 : coreJob.action.startsWith('core_prepare_')
                   ? '接管依赖已安装，请重新检查兼容性。'
                   : undefined
-        : coreJob
-          ? '正在处理，请勿断电。关闭窗口后，后台任务仍会继续。'
-          : undefined
+        : coreJob?.phase === 'dependencies'
+          ? '正在检查并补齐固件匹配的接管依赖。当前内核继续运行。'
+          : coreJob?.phase === 'recovering'
+            ? '切换失败，正在恢复原内核。'
+            : coreJob
+              ? '正在处理，请勿断电。关闭窗口后，后台任务仍会继续。'
+              : undefined
   const refresh = () => {
     query.refetch()
     live.refetch()
@@ -386,9 +391,9 @@ export function RouterCore() {
             )}
             {plan && (
               <section className="space-y-2 text-sm" aria-label="内核兼容性报告" aria-live="polite">
-                <p className={cn('flex items-center gap-2 font-medium', !plan.compatible && 'text-destructive')}>
+                <p className={cn('flex items-center gap-2 font-medium', !ready && 'text-destructive')}>
                   <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-                  {plan.compatible ? '兼容性检查通过' : '暂不能切换'}
+                  {plan.compatible ? '兼容性检查通过' : needsDependencies ? '切换时自动补齐接管依赖' : '暂不能切换'}
                   <span className="text-xs font-normal text-muted-foreground">
                     {plan.nodes} 个节点 · {plan.groups} 个群组
                   </span>
@@ -400,23 +405,13 @@ export function RouterCore() {
                     ))}
                   </ul>
                 )}
-                {target !== 'dae' &&
-                  plan.problems.some(
-                    (value) =>
-                      value === 'tproxy_environment_unsupported' ||
-                      value === 'tproxy_bridge_unsupported' ||
-                      value === 'core_environment_unsupported' ||
-                      value === 'core_tun_unavailable',
-                  ) && (
-                    <Button
-                      variant="outline"
-                      className="min-h-11 w-full"
-                      disabled={blocked}
-                      onClick={() => mutation.mutate(`core_prepare_${mode}`)}
-                    >
-                      安装接管依赖
-                    </Button>
-                  )}
+                {!!plan.dependencies?.length && (
+                  <ul className="space-y-1 text-xs text-muted-foreground">
+                    {plan.dependencies.map((value) => (
+                      <li key={value}>{problemLabel(value)}</li>
+                    ))}
+                  </ul>
+                )}
                 {!!plan.warnings?.length && (
                   <details className="rounded-lg border px-3 py-2 text-xs" data-core-behavior>
                     <summary className="cursor-pointer py-1 font-medium">

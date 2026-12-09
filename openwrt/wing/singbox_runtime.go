@@ -54,6 +54,9 @@ var routerCorePreflight = func(ctx context.Context, target string) error {
 				if item.Name == "fw4" {
 					return errors.New("tproxy_fw4_required")
 				}
+				if item.Name == "tproxy" {
+					return errors.New("tproxy_modules_unavailable")
+				}
 				if item.Name == "tun" {
 					return errors.New("core_tun_unavailable")
 				}

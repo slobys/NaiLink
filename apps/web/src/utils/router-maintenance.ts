@@ -23,6 +23,7 @@ export interface CorePlan {
   revision: string
   compatible: boolean
   installed: boolean
+  dependencies?: string[]
   warnings: string[]
   problems: string[]
   nodes: number
@@ -110,6 +111,8 @@ export const maintenanceMessages: Record<string, string> = {
   configuration_result_unconfirmed: '应用结果暂未确认，请重新读取状态并查看日志，请勿重复提交；节点与配置保留。',
   invalid_core_mode: '接管模式无效，请重新选择。',
   core_tun_unavailable: 'TUN 设备不可用。可安装固件匹配的 kmod-tun，或选择非 TUN；现有代理保留。',
+  core_conntrack_unavailable: '缺少 DNS 连接跟踪模块（kmod-nf-conntrack-netlink）。',
+  tproxy_modules_unavailable: '缺少非 TUN 接管模块（kmod-nft-tproxy）。',
   tproxy_fw4_required: '非 TUN 接管需要 firewall4；当前旧式防火墙不会被自动改造，请使用兼容固件或原有模式。',
   tproxy_environment_unsupported: '非 TUN 接管检查未通过。请安装固件匹配的 kmod-nft-tproxy，或选择 TUN；现有代理保留。',
   tproxy_bridge_unsupported:
@@ -203,7 +206,7 @@ export const maintenanceMessages: Record<string, string> = {
   core_interrupted_recovered: '上次切换被中断，已恢复原内核和运行配置。',
   core_reload_rolled_back: '新配置未能就绪，已恢复原运行配置。',
   core_connectivity_failed: '目标内核的实际连接检查失败，已尝试恢复原内核。',
-  core_dependency_failed: '无法安装固件匹配的 TUN 依赖，原内核未停止；不会替换系统内核或软件源。',
+  core_dependency_failed: '无法准备当前固件内核所需的接管依赖。原内核继续运行。',
   nftables_unavailable: '需要可用的 nftables / fw4，未改动其他代理规则。',
   core_exited: '内核进程已退出，请重新启动服务并查看日志。',
   core_not_running: '当前内核未就绪，请先恢复服务。',

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -32,6 +33,91 @@ func TestCoreModeActionsAndDependencyReplacementGuard(t *testing.T) {
 	}
 	if !safeCoreDependencyPlan([]byte("(1/2) Installing kmod-nft-tproxy (6.12.1-r1)")) {
 		t.Fatal("matching new module rejected")
+	}
+}
+
+func TestCoreSwitchPreparesDependenciesBeforeMutation(t *testing.T) {
+	for _, tc := range []string{"install", "unsafe-plan", "still-missing", "unrelated-conflict"} {
+		t.Run(tc, func(t *testing.T) {
+			m := maintenanceFixture(t)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			if err := os.WriteFile(filepath.Join(bin, "apk"), []byte("#!/bin/sh\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			loaded, switched := false, false
+			m.conntrackAvailable = func() bool { return loaded }
+			plan := routercore.Plan{Target: "sing-box", Mode: "tproxy", Revision: strings.Repeat("a", 64), Installed: true, Dependencies: []string{"core_conntrack_unavailable"}}
+			if err := writeMaintenanceJSON(filepath.Join(m.stateDir, "core-plan.json"), storedCorePlan{plan, m.now().Unix()}); err != nil {
+				t.Fatal(err)
+			}
+			m.run = func(_ context.Context, args ...string) ([]byte, error) {
+				switch strings.Join(args, " ") {
+				case "modprobe nf_conntrack_netlink":
+					if !loaded {
+						return nil, errors.New("module missing")
+					}
+				case "apk add --simulate kmod-nf-conntrack-netlink":
+					if tc == "unsafe-plan" {
+						return []byte("Upgrading kernel (a to b)"), nil
+					}
+				case "apk add kmod-nf-conntrack-netlink":
+					if tc == "unsafe-plan" || tc == "unrelated-conflict" {
+						t.Fatal("unsafe install attempted")
+					}
+					loaded = true
+				default:
+					t.Fatal("unrelated command", args)
+				}
+				return nil, nil
+			}
+			m.graph = func(_ context.Context, query string, dest any) error {
+				if strings.HasPrefix(query, "mutation") {
+					if !loaded || tc != "install" {
+						t.Fatal("switch requested before safe prerequisites")
+					}
+					switched = true
+					return json.Unmarshal([]byte(`{"switchCore":1}`), dest)
+				}
+				current := plan
+				if loaded && tc != "still-missing" {
+					current.Dependencies, current.Compatible = nil, true
+				}
+				if tc == "unrelated-conflict" {
+					current.Problems = []string{"core_network_conflict"}
+				}
+				data, _ := json.Marshal(current)
+				reply, _ := json.Marshal(map[string]string{"corePlan": string(data)})
+				return json.Unmarshal(reply, dest)
+			}
+			job := maintenanceJob{ID: "test", Action: "core_switch_singbox_tproxy"}
+			err := m.maintainCore(context.Background(), &job)
+			if (err == nil) != (tc == "install") || switched != (tc == "install") {
+				t.Fatal(switched, err)
+			}
+		})
+	}
+}
+
+func TestCoreCleanupFailureRecoversExactOriginalSelection(t *testing.T) {
+	m := maintenanceFixture(t)
+	job := maintenanceJob{ID: "failed-switch", Action: "core_switch_singbox_tproxy", Target: "sing-box"}
+	state := routercore.State{Current: "mihomo", Previous: "mihomo", PreviousMode: "tun", Target: "sing-box", Operation: job.ID, Phase: "rollback_failed"}
+	m.run = func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "/etc/init.d/daed restart" {
+			t.Fatal(args)
+		}
+		return nil, nil
+	}
+	m.graph = func(_ context.Context, query string, dest any) error {
+		if query != "{coreStatus}" {
+			t.Fatal(query)
+		}
+		reply, _ := json.Marshal(map[string]string{"coreStatus": `{"operation":"failed-switch","current":"mihomo","mode":"tun","phase":"rolled_back","runtime":"ready"}`})
+		return json.Unmarshal(reply, dest)
+	}
+	if err := m.recoverCoreSwitch(context.Background(), &job, state); err == nil || err.Error() != "core_rolled_back" {
+		t.Fatal(err)
 	}
 }
 

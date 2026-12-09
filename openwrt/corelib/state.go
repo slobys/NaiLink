@@ -39,15 +39,16 @@ type State struct {
 	Running        bool   `json:"running,omitempty"`
 }
 type Plan struct {
-	Mode       string   `json:"mode"`
-	Target     string   `json:"target"`
-	Revision   string   `json:"revision"`
-	Compatible bool     `json:"compatible"`
-	Installed  bool     `json:"installed"`
-	Warnings   []string `json:"warnings"`
-	Problems   []string `json:"problems"`
-	Nodes      int      `json:"nodes"`
-	Groups     int      `json:"groups"`
+	Mode         string   `json:"mode"`
+	Target       string   `json:"target"`
+	Revision     string   `json:"revision"`
+	Compatible   bool     `json:"compatible"`
+	Installed    bool     `json:"installed"`
+	Dependencies []string `json:"dependencies,omitempty"`
+	Warnings     []string `json:"warnings"`
+	Problems     []string `json:"problems"`
+	Nodes        int      `json:"nodes"`
+	Groups       int      `json:"groups"`
 }
 
 func ValidCore(name string) bool { return name == "dae" || name == "sing-box" || name == "mihomo" }
