@@ -8,7 +8,7 @@ import unittest
 
 OPENWRT = Path(__file__).resolve().parents[2] / "openwrt"
 TRACKER = runpy.run_path(str(OPENWRT / "core-upstream.py"))
-PACKAGER = runpy.run_path(str(OPENWRT / "singbox.py"))
+PACKAGER = runpy.run_path(str(OPENWRT / "core-updates-build.py"))
 
 
 class CoreUpstreamTest(unittest.TestCase):
@@ -70,7 +70,7 @@ class CoreUpstreamTest(unittest.TestCase):
             "\tkeyShareKeys := uConn.HandshakeState.State13.KeyShareKeys\n"
             "\tecdheKey := keyShareKeys.Ecdhe\n"
         )
-        patch = PACKAGER["patch_reality"]
+        patch = PACKAGER["patch_reviewed_reality"]
         patched = patch(source)
         self.assertEqual(patched.count("uConn.BuildHandshakeState()"), 1)
         self.assertIn("ecdheKey = keyShareKeys.MlkemEcdhe", patched)

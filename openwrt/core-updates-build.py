@@ -14,6 +14,23 @@ import json
 from pathlib import Path
 import sys
 
+
+def patch_reviewed_reality(text):
+    if 'common.Filter' in text:
+        import singbox
+        return singbox.patch_reality(text)
+    # Newer upstream implementations keep the original ClientHello intact.
+    # Only recover the ECDHE key associated with its ML-KEM key share.
+    if (text.count('uConn.BuildHandshakeState()') != 1
+            or 'X25519MLKEM768' in text
+            or text.count('keyShareKeys := uConn.HandshakeState.State13.KeyShareKeys') != 1):
+        raise ValueError('Unexpected upstream REALITY implementation')
+    old = '\tecdheKey := keyShareKeys.Ecdhe\n'
+    if text.count(old) != 1:
+        raise ValueError('Unexpected upstream key state')
+    return text.replace(old, old + '\tif ecdheKey == nil {\n\t\tecdheKey = keyShareKeys.MlkemEcdhe\n\t}\n')
+
+
 def build_singbox(entry, cpu, work, output):
     import build
     import singbox
@@ -37,7 +54,7 @@ def build_singbox(entry, cpu, work, output):
     source_ref = entry['source_url'].rsplit('/', 1)[-1].removeprefix('v')
     source = tree / ('sing-box-' + source_ref)
     reality=source/'common/tls/reality_client.go'
-    reality.write_text(singbox.patch_reality(reality.read_text()),encoding='utf-8',newline='\n')
+    reality.write_text(patch_reviewed_reality(reality.read_text()),encoding='utf-8',newline='\n')
     singbox.patch_domain_route(source)
     tags='with_quic,with_utls,with_clash_api,with_gvisor'
     env={**os.environ,'GOOS':'linux','CGO_ENABLED':'0','GOTOOLCHAIN':'local'}
