@@ -38,6 +38,11 @@ jobs:
   verify-candidate:
     needs: check-upstream
     if: needs.check-upstream.outputs.plan != ''
+    # The reusable workflow declares permissions for its separate draft job.
+    # Candidate jobs still inherit its read-only default.
+    permissions:
+      actions: read
+      contents: write
     uses: ./.github/workflows/openwrt.yml
     with:
       version: ${{ needs.check-upstream.outputs.version }}
