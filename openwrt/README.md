@@ -26,7 +26,7 @@
 维护者可勾选工作流的 `publish` 发布，或在仓库启用 `NAILINK_AUTO_CORE_UPDATES=true` 随定时任务发布。全部回归通过后，工作流先发布归档并复核下载文件，随后更新 main 上的面板清单。
 
 支持 OpenWrt、ImmortalWrt、iStoreOS 的现代 LuCI，提供 x86_64 / ARM64 及试验性 ARMv7 / MIPS32 / MIPSel32 的
-IPK 和 APK v3 安装包。当前正式版 [openwrt-v0.6.93](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.93) 同时提供 [x86_64 / ARM64 通用安装包](https://slobys.github.io/NaiLink/installation.html#portable)。
+IPK 和 APK v3 安装包。当前正式版 [openwrt-v0.6.94](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.94) 同时提供 [x86_64 / ARM64 通用安装包](https://slobys.github.io/NaiLink/installation.html#portable)。
 
 本项目从 0.6.14 起更名为 NaiLink（奶油互联），侧边栏显示 **NaiLink**。0.6.13 及更早版本显示 **Daed**。沿用原有包名、服务、路径和配置，可继续保留数据升级。
 

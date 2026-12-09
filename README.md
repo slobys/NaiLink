@@ -16,13 +16,15 @@
 
 管理节点、订阅和群组，测试节点延迟，查看实时流量，配置 DNS 与路由。支持电脑、手机和多种主题，沿用路由器 LuCI 登录，无需另设账户。
 
-基于 [daed](https://github.com/daeuniverse/daed) 二次开发，独立维护。当前版本为 **[0.6.93 正式版](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.93)**，提供 IPK、APK v3 和通用安装包。
+基于 [daed](https://github.com/daeuniverse/daed) 二次开发，独立维护。当前版本为 **[0.6.94 正式版](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.94)**，提供 IPK、APK v3 和通用安装包。
+
+**0.6.94 跟随官方稳定版内核。** sing-box 和 mihomo 经兼容验证后提供在线更新。正在运行的内核可直接更新，新版启动或联网检查失败时自动回退。节点和配置保留。 [内核更新](https://slobys.github.io/NaiLink/cores.html#core-updates)
 
 **0.6.93 降低面板查询开销。** 缓存已校验的内核版本，sing-box 和 mihomo 的速率通过共享流更新，降低连接表的采集频率。升级保留现有节点、订阅及配置。
 
 **0.6.92 修复 dae 首装缺少 BTF。** 菜单 1 在软件源无法补齐时，可读取与固件目标和内核 ABI 完全匹配的备用 BTF。当前提供官方 OpenWrt 25.12.6 的 `rockchip/armv8` 和 `x86/64` 附件。[适用范围](https://slobys.github.io/NaiLink/installation.html)
 
-**通用安装包**覆盖已适配的 x86_64 和 ARM64 固件。先在电脑下载，上传并解压后在软路由运行 `sh install.sh` 打开中文菜单。安装时从本地选取适合的 IPK 或 APK，并读取可选内核。缺少系统依赖时使用当前固件自身的软件源。[通用安装包](https://github.com/slobys/NaiLink/releases/download/openwrt-v0.6.93/NaiLink-0.6.93-universal.tar.gz) · [安装说明](https://slobys.github.io/NaiLink/installation.html#portable)
+**通用安装包**覆盖已适配的 x86_64 和 ARM64 固件。先在电脑下载，上传并解压后在软路由运行 `sh install.sh` 打开中文菜单。安装时从本地选取适合的 IPK 或 APK，并读取可选内核。缺少系统依赖时使用当前固件自身的软件源。[通用安装包](https://github.com/slobys/NaiLink/releases/download/openwrt-v0.6.94/NaiLink-0.6.94-universal.tar.gz) · [安装说明](https://slobys.github.io/NaiLink/installation.html#portable)
 
 **0.6.90 改善面板性能和升级体验**。修复双列键盘跨列排序，压缩 LuCI 资源，按需加载订阅节点。升级前检查暂存和回退空间，保留现有节点与配置。实机验证 dae、sing-box 和 mihomo 的五种接管模式。
 
@@ -34,7 +36,7 @@
 
 **0.6.84 修复订阅格式兼容**。普通 / Base64 与 Clash 订阅可导入已支持的 VLESS XHTTP、VLESS Encryption 节点，使用这些节点请选择 mihomo。修复 SS 的 TCP 传输标记误判，保留现有节点、DNS 与分流配置。 [支持范围](https://slobys.github.io/NaiLink/nodes.html#xhttp)
 
-**0.6.83 新增内核独立更新**。在代理内核窗口检查和更新经过 NaiLink 验证的 sing-box、mihomo 兼容版，保留现有协议适配、节点和配置。更新前先切换到其他内核，完成后重新检查兼容性再切回。 [更新步骤](https://slobys.github.io/NaiLink/cores.html#core-updates)
+**0.6.83 新增内核独立更新**。在代理内核窗口检查和更新经过 NaiLink 验证的 sing-box、mihomo 兼容版，保留现有协议适配、节点和配置。 [更新步骤](https://slobys.github.io/NaiLink/cores.html#core-updates)
 
 **0.6.81 修复安装与路由编辑**。安装器可从固件自身软件源补齐匹配内核的 BTF；新安装默认采用逐行 AI / Netflix 分流，升级保留已有规则。修复编辑器全选错位、自动折行和底部文字显示不完整，并包含群组生效出口标记修复。 [安装排查](https://slobys.github.io/NaiLink/troubleshooting.html#install-failed)
 
@@ -130,7 +132,7 @@ nl=$(uclient-fetch -O- https://slobys.github.io/NaiLink/install.sh) && sh -c "${
 
 ## 源码与交流
 
-[完整源码包](https://github.com/slobys/NaiLink/releases/download/openwrt-v0.6.93/daed-openwrt-source.tar.gz) · [构建说明](openwrt/README.md#开发) · [验证记录](openwrt/VALIDATION.md) · [Logo](docs/site/assets/nailink-logo.png)
+[完整源码包](https://github.com/slobys/NaiLink/releases/download/openwrt-v0.6.94/daed-openwrt-source.tar.gz) · [构建说明](openwrt/README.md#开发) · [验证记录](openwrt/VALIDATION.md) · [Logo](docs/site/assets/nailink-logo.png)
 
 编译请使用完整源码包，或 `git clone --recurse-submodules https://github.com/slobys/NaiLink.git`。GitHub 的 Download ZIP 不包含后端子模块。
 

@@ -11,14 +11,15 @@
 </p>
 <h2 id="current-version">v$version 更新与验证范围</h2>
 <p>
-  v$version 缓存已校验的内核版本。sing-box 和 mihomo 的实时速率通过共享流刷新，连接数和累计流量显示各自的采样时间。<a
+  v$version 定期跟踪 sing-box 和 mihomo
+  官方稳定版，兼容验证通过后提供在线更新。当前内核可在原接管方式下更新并在失败时回退。<a
     href="https://github.com/slobys/NaiLink/releases/tag/$release"
     >查看正式版与安装包</a
   >。
 </p>
 <p>
-  候选 ARM64 APK 已在 OpenWrt 25.12.6 的 NanoPi R4S 上从 0.6.92 升级，验证了 dae
-  运行、面板及流量查询、局域网联网和配置保留。
+  在 OpenWrt 25.12.6 的 NanoPi R4S 上验证了两套真实内核更新、启动失败回退与 HTTPS。候选 ARM64 APK 从 0.6.93
+  升级后，面板、局域网联网和原配置均已核验。
 </p>
 <h3 id="ipv6-release">0.6.89 的 IPv6 验证</h3>
 <ul>
