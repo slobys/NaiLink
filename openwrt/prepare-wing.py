@@ -731,6 +731,8 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
         schema_text = schema_text.replace('type Mutation {', 'type Mutation {\n    switchCore(target: String!, revision: String!, operation: String): Int! @hasRole(role: ADMIN)', 1)
     if 'activateGeodata(target:' not in schema_text:
         schema_text = schema_text.replace('type Mutation {', 'type Mutation {\n    activateGeodata(target: String!, previous: String!): Int! @hasRole(role: ADMIN)', 1)
+    if 'activateCoreUpdate(target:' not in schema_text:
+        schema_text = schema_text.replace('type Mutation {', 'type Mutation {\n    activateCoreUpdate(target: String!, operation: String!): Int! @hasRole(role: ADMIN)', 1)
     schema_text = schema_text.replace('switchCore(target: String!, revision: String!):', 'switchCore(target: String!, revision: String!, operation: String):')
     schema_text = schema_text.replace('corePlan(target: String!):', 'corePlan(target: String!, mode: String):')
     schema_text = schema_text.replace('switchCore(target: String!, revision: String!, operation: String):', 'switchCore(target: String!, revision: String!, operation: String, mode: String):')

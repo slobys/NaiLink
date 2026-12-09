@@ -18,7 +18,7 @@ import (
 
 func routerMihomoPreservesSniffedIP() bool {
 	version, err := routercore.ExpectedCoreVersion(routerMihomoBinary, "mihomo")
-	return err == nil && version == routercore.ReviewedMihomoVersion
+	return err == nil && strings.Contains(version, "-nailink.")
 }
 
 func routerParseCoreNode(engine, link, tag string, opt routercore.NodeOptions) (sbObject, error) {

@@ -298,6 +298,120 @@ func TestRouterCoreTransactionalSwitch(t *testing.T) {
 		})
 	}
 }
+func TestRouterCoreActiveUpdate(t *testing.T) {
+	for _, engine := range []string{"sing-box", "mihomo"} {
+		for _, scenario := range []string{"ready", "startup_failed", "config_rejected", "interrupted"} {
+			t.Run(engine+"/"+scenario, func(t *testing.T) {
+				fixtureConf, dirs := coreFixtureConfig(t)
+				root := dirs[0]
+				private := filepath.Join(root, "binary")
+				if err := routercore.PrivateDir(private); err != nil {
+					t.Fatal(err)
+				}
+				binary := filepath.Join(private, engine)
+				oldSB, oldMH, oldRuntime := routerSingBoxBinary, routerMihomoBinary, routerCoreRuntimeDir
+				routerSingBoxBinary, routerMihomoBinary = binary, binary
+				routerCoreRuntimeDir = filepath.Join(root, "private-runtime")
+				t.Cleanup(func() { routerSingBoxBinary, routerMihomoBinary, routerCoreRuntimeDir = oldSB, oldMH, oldRuntime })
+				const operation = "abcdef012345abcdef012345"
+				const version = "2.0.1-nailink.1"
+				candidate := routercore.CoreUpdateCandidate(binary, operation)
+				header := "sing-box version " + version
+				if engine == "mihomo" {
+					header = "Mihomo Meta v" + version + " linux"
+				}
+				download := "#!/bin/sh\nif [ \"$1\" = version ] || [ \"$1\" = -v ]; then echo '" + header + "'; exit 0; fi\nexit 1\n"
+				originalReceipt := []byte(`{"old":"receipt"}`)
+				db := filepath.Join(root, "wing.db")
+				for name, data := range map[string]string{binary: "previous executable", candidate: download, db: "existing data"} {
+					if err := os.WriteFile(name, []byte(data), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := routercore.Write(routercore.ReceiptPath(binary), originalReceipt); err != nil {
+					t.Fatal(err)
+				}
+				hash, err := routercore.BinarySHA256(candidate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipt, _ := json.Marshal(routercore.CoreReceipt{Engine: engine, Version: version, SHA256: hash, MinAdapter: routercore.AdapterRevision, MaxAdapter: routercore.AdapterRevision})
+				if err = routercore.Write(routercore.ReceiptPath(candidate), receipt); err != nil {
+					t.Fatal(err)
+				}
+				state := routercore.State{Current: engine, Mode: "tproxy", Previous: "dae", Phase: "stable"}
+				if scenario == "interrupted" {
+					if err = routercore.BackupCoreBinary(binary, operation); err != nil {
+						t.Fatal(err)
+					}
+					if err = activateStagedCore(binary, operation); err != nil {
+						t.Fatal(err)
+					}
+					for range 2 {
+						if err = routercore.RestoreCoreBinary(binary, operation); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else {
+					conf := EmptyConfig
+					if scenario == "config_rejected" {
+						conf = fixtureConf
+					}
+					live, starts := 1, 0
+					old := &coreFakeSession{live: &live, done: make(chan error)}
+					log := logrus.New()
+					log.SetOutput(io.Discard)
+					manager := &routerCoreManager{root: root, conf: conf, dirs: dirs, log: log, state: state, phase: "ready", active: old}
+					manager.factory = func(ctx context.Context, target string, c *daeConfig.Config) (routerCoreSession, error) {
+						if live != 0 || target != engine || c != conf || routerMode(ctx) != "tproxy" {
+							t.Fatal("changed engine, network ownership, configuration or capture mode")
+						}
+						starts++
+						live++
+						fake := &coreFakeSession{live: &live, done: make(chan error)}
+						if scenario == "startup_failed" && starts == 1 {
+							fake.readyErr = errors.New("core_connectivity_failed")
+						}
+						return fake, nil
+					}
+					err = manager.switchWithUpdate(context.Background(), engine, true, operation)
+					switch scenario {
+					case "ready":
+						if err != nil || starts != 1 {
+							t.Fatal(starts, err)
+						}
+					case "startup_failed":
+						if err == nil || err.Error() != "core_rolled_back" || starts != 2 {
+							t.Fatal(starts, err)
+						}
+					case "config_rejected":
+						if err == nil || err.Error() != "core_update_config_rejected" || old.stopped || starts != 0 {
+							t.Fatal(starts, err)
+						}
+					}
+					saved, readErr := routercore.ReadState(root)
+					if readErr != nil || saved.Current != engine || saved.Mode != "tproxy" || saved.Previous != "dae" || saved.UpdatingBinary || live != 1 {
+						t.Fatal(saved, live, readErr)
+					}
+				}
+				wantBinary, wantReceipt := "previous executable", originalReceipt
+				if scenario == "ready" {
+					wantBinary, wantReceipt = download, receipt
+				}
+				if data, _ := os.ReadFile(binary); string(data) != wantBinary {
+					t.Fatal("incorrect executable after transaction")
+				}
+				if data, _ := os.ReadFile(routercore.ReceiptPath(binary)); string(data) != string(wantReceipt) {
+					t.Fatal("incorrect receipt after transaction")
+				}
+				if data, _ := os.ReadFile(db); string(data) != "existing data" {
+					t.Fatal("updated user data")
+				}
+			})
+		}
+	}
+}
+
 func TestRouterCoreInterruptedSwitchRestoresPreviousSelection(t *testing.T) {
 	conf, dirs := coreFixtureConfig(t)
 	root := dirs[0]

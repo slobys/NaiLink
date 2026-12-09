@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"syscall"
 )
@@ -23,6 +24,105 @@ type CoreReceipt struct {
 }
 
 var coreVersionPattern = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-nailink\.[0-9]{1,5})?$`)
+var coreUpdateIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+func ValidCoreUpdateID(id string) bool { return coreUpdateIDPattern.MatchString(id) }
+
+func CoreUpdateCandidate(binary, id string) string { return binary + ".candidate-" + id }
+
+func coreBackupDir(binary, id string) string { return binary + ".rollback-" + id }
+
+// Save a durable, private reference to the old executable and its receipt
+// before the manager records a pending activation in state.json.
+func BackupCoreBinary(binary, id string) error {
+	if !ValidCoreUpdateID(id) {
+		return errors.New("invalid_core_request")
+	}
+	if _, err := BinarySHA256(binary); err != nil {
+		return err
+	}
+	receipt, err := Read(ReceiptPath(binary), 4096)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	dir := coreBackupDir(binary, id)
+	if err = os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	if err = os.Link(binary, filepath.Join(dir, "binary")); err == nil {
+		err = Write(filepath.Join(dir, "receipt"), receipt)
+	}
+	if err != nil {
+		FinishCoreBackup(binary, id, false)
+		return err
+	}
+	parent, err := os.Open(filepath.Dir(dir))
+	if err == nil {
+		err = parent.Sync()
+		parent.Close()
+	}
+	if err != nil {
+		FinishCoreBackup(binary, id, false)
+	}
+	return err
+}
+
+// Keep the backup intact until the manager durably clears its pending state,
+// so a restart during rollback can safely repeat this operation.
+func RestoreCoreBinary(binary, id string) error {
+	lock, err := LockBinary(binary, true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	dir := coreBackupDir(binary, id)
+	receipt, err := Read(filepath.Join(dir, "receipt"), 4096)
+	if err != nil {
+		return err
+	}
+	temp := filepath.Join(dir, "restore")
+	if err = removeCoreUpdateFile(temp); err != nil {
+		return err
+	}
+	if err = os.Link(filepath.Join(dir, "binary"), temp); err != nil {
+		return err
+	}
+	if err = os.Rename(temp, binary); err != nil {
+		return err
+	}
+	if len(receipt) != 0 {
+		return Write(ReceiptPath(binary), receipt)
+	}
+	if err = removeCoreUpdateFile(ReceiptPath(binary)); err != nil {
+		return err
+	}
+	parent, err := os.Open(filepath.Dir(binary))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
+}
+
+func removeCoreUpdateFile(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func FinishCoreBackup(binary, id string, keepPrevious bool) {
+	dir := coreBackupDir(binary, id)
+	old := filepath.Join(dir, "binary")
+	if keepPrevious {
+		_ = os.Rename(old, binary+".previous")
+	}
+	_ = os.Remove(old)
+	_ = os.Remove(filepath.Join(dir, "receipt"))
+	_ = os.Remove(filepath.Join(dir, "restore"))
+	_ = os.Remove(dir)
+}
 
 func ValidCoreVersion(engine, version string) bool {
 	return (engine == "sing-box" || engine == "mihomo") && coreVersionPattern.MatchString(version)

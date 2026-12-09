@@ -97,7 +97,7 @@ func TestCoreUpdateCheckStoresFailureInsteadOfStaleSuccess(t *testing.T) {
 		t.Fatal(got)
 	}
 }
-func TestCoreUpdateActiveAndExpiredGuards(t *testing.T) {
+func TestCoreUpdateSwitchingAndExpiredGuards(t *testing.T) {
 	m := maintenanceFixture(t)
 	c, err := validateCoreCatalog(updateCatalogFixture(t), "mihomo", runtime.GOARCH)
 	if err != nil {
@@ -105,17 +105,55 @@ func TestCoreUpdateActiveAndExpiredGuards(t *testing.T) {
 	}
 	c.Checked = m.now().Unix()
 	writeMaintenanceJSON(m.updatePath("mihomo"), c)
-	if err = routercore.SaveState(m.configDir, routercore.State{Current: "mihomo", Phase: "stable"}); err != nil {
+	if err = routercore.SaveState(m.configDir, routercore.State{Current: "mihomo", Previous: "mihomo", Phase: "switching"}); err != nil {
 		t.Fatal(err)
 	}
-	m.fetch = func(context.Context, string, string, int64) error { t.Fatal("downloaded active core"); return nil }
-	if err = m.updateOptionalCore(context.Background(), &maintenanceJob{ID: "active"}, "mihomo"); err == nil || err.Error() != "core_update_active" {
+	m.fetch = func(context.Context, string, string, int64) error { t.Fatal("downloaded during a switch"); return nil }
+	if err = m.updateOptionalCore(context.Background(), &maintenanceJob{ID: "active"}, "mihomo"); err == nil || err.Error() != "busy" {
 		t.Fatal(err)
 	}
 	c.Checked -= 3601
 	writeMaintenanceJSON(m.updatePath("mihomo"), c)
 	if err = m.updateOptionalCore(context.Background(), &maintenanceJob{ID: "expired"}, "mihomo"); err == nil || err.Error() != "check_required" {
 		t.Fatal(err)
+	}
+}
+
+func TestCoreUpdateActiveHandoffPreservesCurrentBinaryUntilDaemonAccepts(t *testing.T) {
+	m := maintenanceFixture(t)
+	root := coreUpdatePrivateDir(t)
+	binary, path := filepath.Join(root, "sing-box"), filepath.Join(root, "download")
+	const operation = "abcdef012345abcdef012345"
+	for name, data := range map[string]string{binary: "old", path: "downloaded"} {
+		if err := os.WriteFile(name, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest, err := routercore.BinarySHA256(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := routercore.CoreReceipt{Engine: "sing-box", Version: "1.14.8-nailink.1", SHA256: digest, MinAdapter: routercore.AdapterRevision, MaxAdapter: routercore.AdapterRevision}
+	candidate := routercore.CoreUpdateCandidate(binary, operation)
+	m.graph = func(_ context.Context, query string, result any) error {
+		if query != `mutation {activateCoreUpdate(target:"sing-box",operation:"`+operation+`")}` {
+			t.Fatal(query)
+		}
+		if data, _ := os.ReadFile(binary); string(data) != "old" {
+			t.Fatal("worker replaced a live binary")
+		}
+		if version, err := routercore.ExpectedCoreVersion(candidate, "sing-box"); err != nil || version != receipt.Version {
+			t.Fatal(version, err)
+		}
+		return json.Unmarshal([]byte(`{"activateCoreUpdate":1}`), result)
+	}
+	if err = m.activateCoreUpdate(context.Background(), &maintenanceJob{ID: operation, Action: "core_update_singbox"}, binary, path, receipt); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{candidate, routercore.ReceiptPath(candidate)} {
+		if _, err = os.Stat(name); !os.IsNotExist(err) {
+			t.Fatalf("staged file remains: %s, %v", name, err)
+		}
 	}
 }
 func TestCoreUpdateCatalogOfficialAPIFallback(t *testing.T) {

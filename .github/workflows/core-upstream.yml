@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 1 * * *'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified core updates to the NaiLink update catalog
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,3 +42,50 @@ jobs:
     with:
       version: ${{ needs.check-upstream.outputs.version }}
       core_candidate: ${{ needs.check-upstream.outputs.plan }}
+
+  publish-cores:
+    needs: [check-upstream, verify-candidate]
+    if: >-
+      needs.verify-candidate.result == 'success' && github.ref == 'refs/heads/main' &&
+      (inputs.publish || (github.event_name == 'schedule' && vars.NAILINK_AUTO_CORE_UPDATES == 'true'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-core-candidate
+          path: .build/core-promotion
+      - name: Publish verified archives before updating the panel catalog
+        run: |
+          set -euo pipefail
+          evidence=.build/core-promotion/verified-core-candidate
+          archives=.build/core-promotion/reviewed-cores
+          test "$(cat "$evidence/SOURCE_COMMIT.txt")" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          python3 openwrt/core-upstream.py catalog --plan "$evidence/plan.json" \
+            --archives "$archives" --output "$evidence/recomputed.json"
+          diff -u <(jq -S . "$evidence/recomputed.json") <(jq -S . "$evidence/core-updates.json")
+          diff -u <(jq -S .sources "$evidence/plan.json") <(jq -S . "$evidence/core-updates-sources.json")
+          tag=$(jq -er .release "$evidence/recomputed.json")
+          # Upload all required files before publishing the release. Keep the
+          # plugin release marked as Latest for ordinary installation.
+          gh release create "$tag" "$archives"/*.tar.gz "$evidence/core-updates.json" \
+            --draft --latest=false --target "$GITHUB_SHA" --title "NaiLink 内核更新 $tag" \
+            --notes "NaiLink 已验证的 sing-box 和 Mihomo 内核更新。"
+          gh release edit "$tag" --draft=false --latest=false
+          # Publish the pointer only after the verified files are downloadable.
+          mkdir "$evidence/downloaded"
+          gh release download "$tag" --dir "$evidence/downloaded" --pattern '*.tar.gz'
+          for archive in "$archives"/*.tar.gz; do
+            cmp "$archive" "$evidence/downloaded/${archive##*/}"
+          done
+          cp "$evidence/core-updates.json" openwrt/core-updates.json
+          cp "$evidence/core-updates-sources.json" openwrt/core-updates-sources.json
+          git add openwrt/core-updates.json openwrt/core-updates-sources.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "chore(openwrt): publish verified core updates $tag"
+          git push origin HEAD:refs/heads/main

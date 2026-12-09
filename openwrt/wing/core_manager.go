@@ -29,7 +29,18 @@ type routerCoreSession interface {
 	Stop(context.Context) error
 	Done() <-chan error
 }
-type routerCoreSwitch struct{ Target, Revision, Operation, Mode string }
+type routerCoreSwitch struct {
+	Target, Revision, Operation, Mode string
+	Update                            bool
+}
+
+func routerCoreBinary(name string) string {
+	if name == "mihomo" {
+		return routerMihomoBinary
+	}
+	return routerSingBoxBinary
+}
+
 type routerCoreManager struct {
 	mu        sync.RWMutex
 	root      string
@@ -66,6 +77,11 @@ func InitializeRouterCores(root string) error {
 	state, err := routercore.ReadState(root)
 	if err != nil {
 		return err
+	}
+	if state.UpdatingBinary {
+		if err = routercore.RestoreCoreBinary(routerCoreBinary(state.Previous), state.Operation); err != nil {
+			return errors.New("core_rollback_failed")
+		}
 	}
 	if err = routerRecoverSingboxNetwork(root); err != nil {
 		return err
@@ -256,7 +272,6 @@ func SwitchRouterCore(ctx context.Context, target, revision string, operation ..
 	if !routercore.ValidCore(target) || !routercore.ValidRevision(revision) {
 		return errors.New("invalid_core_request")
 	}
-	callback := make(chan error, 1)
 	op := ""
 	if len(operation) > 0 {
 		op = operation[0]
@@ -271,8 +286,20 @@ func SwitchRouterCore(ctx context.Context, target, revision string, operation ..
 			return errors.New("invalid_core_request")
 		}
 	}
+	return queueRouterCore(ctx, &routerCoreSwitch{Target: target, Revision: revision, Operation: op, Mode: mode})
+}
+
+func ActivateRouterCoreUpdate(ctx context.Context, target, id string) error {
+	if (target != "sing-box" && target != "mihomo") || !routercore.ValidCoreUpdateID(id) {
+		return errors.New("invalid_core_request")
+	}
+	return queueRouterCore(ctx, &routerCoreSwitch{Target: target, Operation: id, Update: true})
+}
+
+func queueRouterCore(ctx context.Context, request *routerCoreSwitch) error {
+	callback := make(chan error, 1)
 	select {
-	case ChReloadConfigs <- &ReloadMessage{Core: &routerCoreSwitch{Target: target, Revision: revision, Operation: op, Mode: mode}, Callback: callback}:
+	case ChReloadConfigs <- &ReloadMessage{Core: request, Callback: callback}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -297,10 +324,7 @@ func (m *routerCoreManager) save(state routercore.State, phase string) error {
 }
 func (m *routerCoreManager) start(ctx context.Context, name string, conf *daeConfig.Config) (routerCoreSession, error) {
 	if name == "sing-box" || name == "mihomo" {
-		binary := routerSingBoxBinary
-		if name == "mihomo" {
-			binary = routerMihomoBinary
-		}
+		binary := routerCoreBinary(name)
 		if _, e := os.Lstat(binary); e == nil {
 			lock, err := routercore.LockBinary(binary, false)
 			if err != nil {
@@ -379,6 +403,10 @@ func (m *routerCoreManager) switchTo(ctx context.Context, target, revision strin
 	return m.switchPrepared(ctx, target, operation...)
 }
 func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, operation ...string) error {
+	return m.switchWithUpdate(ctx, target, false, operation...)
+}
+
+func (m *routerCoreManager) switchWithUpdate(ctx context.Context, target string, update bool, operation ...string) error {
 	m.mu.RLock()
 	oldState, conf, old := m.state, m.conf, m.active
 	m.mu.RUnlock()
@@ -389,7 +417,13 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 	if !routercore.ValidMode(mode) {
 		return errors.New("invalid_core_request")
 	}
-	if oldState.Current == target && routercore.CoreMode(oldState.Mode) == mode {
+	if oldState.UpdatingBinary {
+		return errors.New("core_rollback_failed")
+	}
+	if update && (oldState.Current != target || len(operation) == 0 || !routercore.ValidCoreUpdateID(operation[0])) {
+		return errors.New("core_configuration_changed")
+	}
+	if !update && oldState.Current == target && routercore.CoreMode(oldState.Mode) == mode {
 		return nil
 	}
 	snapshot, err := conf.Marshal(2)
@@ -403,14 +437,68 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 	if len(operation) > 0 {
 		pending.Operation = operation[0]
 	}
+	var binary string
+	var binaryLock *os.File
+	if update {
+		binary = routerCoreBinary(target)
+		candidate := routercore.CoreUpdateCandidate(binary, pending.Operation)
+		version, checkErr := routercore.ExpectedCoreVersion(candidate, target)
+		if checkErr != nil || version == "" {
+			return errors.New("core_update_version_invalid")
+		}
+		if _, checkErr = routercore.Read(routercore.ReceiptPath(candidate), 4096); checkErr != nil {
+			return errors.New("core_update_version_invalid")
+		}
+		binaryLock, err = routercore.LockBinary(binary, true)
+		if err != nil {
+			return errors.New("busy")
+		}
+		if err = routercore.BackupCoreBinary(binary, pending.Operation); err != nil {
+			binaryLock.Close()
+			return errors.New("core_snapshot_failed")
+		}
+		pending.UpdatingBinary = true
+	}
 	if err = m.save(pending, "switching"); err != nil {
+		if binaryLock != nil {
+			binaryLock.Close()
+		}
 		return err
+	}
+	restoreBinary := func() error {
+		if update && routercore.RestoreCoreBinary(binary, pending.Operation) != nil {
+			pending.Phase, pending.Code = "rollback_failed", "core_rollback_failed"
+			_ = m.save(pending, "failed")
+			return errors.New("core_rollback_failed")
+		}
+		return nil
+	}
+	if update {
+		err = activateStagedCore(binary, pending.Operation)
+		binaryLock.Close()
+		if err == nil && conf != EmptyConfig {
+			err = routerCheckNative(routerModeContext(ctx, mode), conf, m.dirs, !m.dry, target)
+		}
+		if err != nil {
+			if restoreErr := restoreBinary(); restoreErr != nil {
+				return restoreErr
+			}
+			oldState.Operation, oldState.Phase, oldState.Code = pending.Operation, "rolled_back", "core_update_config_rejected"
+			if err = m.save(oldState, "ready"); err != nil {
+				return err
+			}
+			routercore.FinishCoreBackup(binary, pending.Operation, false)
+			return errors.New("core_update_config_rejected")
+		}
 	}
 	if old != nil {
 		stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err = old.Stop(stopCtx)
 		cancel()
 		if err != nil {
+			if restoreErr := restoreBinary(); restoreErr != nil {
+				return restoreErr
+			}
 			pending.Phase = "rollback_failed"
 			pending.Code = "core_stop_failed"
 			_ = m.save(pending, "failed")
@@ -424,6 +512,9 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 	if err == nil {
 		// The runtime must be ready before persisting the new selection.
 		stable := routercore.State{Mode: mode, PreviousMode: oldState.Mode, Current: target, Previous: oldState.Current, Phase: "stable", Running: conf != EmptyConfig}
+		if update {
+			stable.Previous, stable.PreviousMode = oldState.Previous, oldState.PreviousMode
+		}
 		stable.Operation = pending.Operation
 		err = routercore.SaveState(m.root, stable)
 		if err == nil {
@@ -432,11 +523,17 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 			m.state = stable
 			m.phase = "ready"
 			m.mu.Unlock()
+			if update {
+				routercore.FinishCoreBackup(binary, pending.Operation, true)
+			}
 			m.log.WithField("core", target).Info("Core switch confirmed")
 			return nil
 		}
 		stopErr := routerStopSession(candidate)
 		if stopErr != nil {
+			if restoreErr := restoreBinary(); restoreErr != nil {
+				return restoreErr
+			}
 			pending.Phase = "rollback_failed"
 			pending.Code = "core_cleanup_failed"
 			_ = m.save(pending, "failed")
@@ -444,6 +541,9 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 		}
 	}
 	if err != nil && err.Error() == "core_cleanup_failed" {
+		if restoreErr := restoreBinary(); restoreErr != nil {
+			return restoreErr
+		}
 		pending.Phase = "rollback_failed"
 		pending.Code = "core_cleanup_failed"
 		_ = m.save(pending, "failed")
@@ -457,10 +557,11 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 	}
 	rollbackCtx, cancel := context.WithTimeout(context.Background(), routerCoreStartTimeout(conf))
 	defer cancel()
+	if restoreErr := restoreBinary(); restoreErr != nil {
+		return restoreErr
+	}
 	restored, restoreErr := m.start(routerModeContext(rollbackCtx, oldState.Mode), oldState.Current, conf)
 	pending.Current = oldState.Current
-	pending.Target = ""
-	pending.TargetMode = ""
 	pending.Phase = "rolled_back"
 	pending.Code = "core_rolled_back"
 	if restoreErr != nil {
@@ -469,14 +570,34 @@ func (m *routerCoreManager) switchPrepared(ctx context.Context, target string, o
 		_ = m.save(pending, "failed")
 		return errors.New("core_rollback_failed")
 	}
+	pending.UpdatingBinary = false
+	pending.Target, pending.TargetMode = "", ""
+	if update {
+		pending.Previous, pending.PreviousMode = oldState.Previous, oldState.PreviousMode
+	}
 	m.mu.Lock()
 	m.active = restored
 	m.mu.Unlock()
 	if err = m.save(pending, "ready"); err != nil {
 		return err
 	}
+	if update {
+		routercore.FinishCoreBackup(binary, pending.Operation, false)
+	}
 	m.log.WithField("core", oldState.Current).Warn("Core switch failed; previous core restored")
 	return errors.New("core_rolled_back")
+}
+
+func activateStagedCore(binary, operation string) error {
+	candidate := routercore.CoreUpdateCandidate(binary, operation)
+	data, err := routercore.Read(routercore.ReceiptPath(candidate), 4096)
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(candidate, binary); err != nil {
+		return err
+	}
+	return routercore.Write(routercore.ReceiptPath(binary), data)
 }
 func (m *routerCoreManager) startInitial(state routercore.State, conf *daeConfig.Config) (routerCoreSession, routercore.State, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), routerCoreStartTimeout(conf))
@@ -543,6 +664,9 @@ func Run(log *logrus.Logger, conf *daeConfig.Config, dirs []string, disableTimes
 		state.Current = state.Previous
 		state.Mode = state.PreviousMode
 	}
+	recoveredBinary := state.UpdatingBinary
+	recoveredTarget, recoveredOperation := state.Previous, state.Operation
+	state.UpdatingBinary = false
 	m := &routerCoreManager{root: root, log: log, dirs: dirs, dry: dry, conf: conf, state: state, phase: "starting"}
 	m.preflight = func(ctx context.Context, target string) error {
 		if dry {
@@ -580,6 +704,9 @@ func Run(log *logrus.Logger, conf *daeConfig.Config, dirs []string, disableTimes
 			stopCancel()
 			return err
 		}
+		if recoveredBinary {
+			routercore.FinishCoreBackup(routerCoreBinary(recoveredTarget), recoveredOperation, false)
+		}
 	} else {
 		m.mu.Lock()
 		m.phase = "ready"
@@ -607,7 +734,11 @@ func Run(log *logrus.Logger, conf *daeConfig.Config, dirs []string, disableTimes
 			}
 			if message.Core != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 260*time.Second)
-				err = m.switchTo(ctx, message.Core.Target, message.Core.Revision, message.Core.Operation, message.Core.Mode)
+				if message.Core.Update {
+					err = m.switchWithUpdate(ctx, message.Core.Target, true, message.Core.Operation)
+				} else {
+					err = m.switchTo(ctx, message.Core.Target, message.Core.Revision, message.Core.Operation, message.Core.Mode)
+				}
 				cancel()
 				message.Callback <- err
 				continue

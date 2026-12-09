@@ -16,14 +16,14 @@
 
 ### 可选内核更新通道
 
-0.6.83 起，内核窗口可检查和更新 sing-box / mihomo 的 NaiLink 兼容版。先切换到其他内核，再更新当前未使用的目标，更新后重新检查兼容性。保留节点、订阅和路由；dae 仍随插件更新。
+内核窗口可检查和更新 sing-box / mihomo 的 NaiLink 兼容版。正在使用的内核可直接更新。现有配置通过检查后，服务以原接管方式启动新版并验证联网。失败时恢复旧版本。保留节点、订阅和路由。dae 随插件更新。
 
 维护者通过 `core-updates-sources.json` 固定来源和原始摘要，用 `python3 openwrt/core-updates-build.py --engine sing-box --cpu x86_64 --work /tmp/nailink-core-build --output .build/reviewed-cores` 构建，mihomo / ARM64 同理。脚本核对最终归档与 `core-updates.json`，CI 验证真实协议和数据面后，独立发布 `nailink-cores-日期` 归档与对应源码；审核目录记录每个架构的摘要及适配器范围，版本须递增。无需为了发布内核而修改用户的群组、路由或插件版本。
 
 「Follow stable proxy cores」每天检查 SagerNet 与 MetaCubeX 的正式版。发现更高版本时按提交固定源码，
 重新应用 NaiLink 需要的 REALITY 和 DNS／分流兼容代码，构建 x86_64 和 ARM64，再运行 OpenWrt 的协议、
 双栈数据面和配置保留回归。全部通过后，可在 Actions 下载 `verified-core-candidate`，其中有源码、二进制和两份更新清单。
-候选清单沿用现有内核发布流程。发布其清单指定的版本归档后，将对应清单同步到 main，面板即可检查到新版本。
+维护者可勾选工作流的 `publish` 发布，或在仓库启用 `NAILINK_AUTO_CORE_UPDATES=true` 随定时任务发布。全部回归通过后，工作流先发布归档并复核下载文件，随后更新 main 上的面板清单。
 
 支持 OpenWrt、ImmortalWrt、iStoreOS 的现代 LuCI，提供 x86_64 / ARM64 及试验性 ARMv7 / MIPS32 / MIPSel32 的
 IPK 和 APK v3 安装包。当前正式版 [openwrt-v0.6.92](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.92) 同时提供 [x86_64 / ARM64 通用安装包](https://slobys.github.io/NaiLink/installation.html#portable)。

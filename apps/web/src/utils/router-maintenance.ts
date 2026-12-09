@@ -102,7 +102,7 @@ export function geodataVersionState(
 
 export const maintenanceMessages: Record<string, string> = {
   core_update_plugin_required: '新的内核兼容版需要更新 NaiLink，请先更新插件后重新检查。',
-  core_update_active: '这个内核正在使用，请先切换到其他内核，再更新它。现有节点和配置保留。',
+  core_update_config_rejected: '新内核未通过现有配置检查，已保留原版本和配置。',
   core_update_version_invalid: '下载的内核版本不符合更新记录，已停止替换，原内核保留。',
   configuration_fixed_group_members:
     '固定策略要求群组恰好有一个节点，订阅中的节点也会计入。请检查手动节点，移除群组的订阅绑定或用名称筛选保留一个节点，也可改用自动策略。本次编辑未生效，节点、订阅与配置保留。',
