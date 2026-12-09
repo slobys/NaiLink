@@ -18,6 +18,7 @@ SOURCES = (
     "graphql/service/dns/mutation_utils.go",
     "graphql/service/routing/mutation_utils.go",
     "graphql/service/group/mutation_utils.go",
+    "graphql/service/general/schema.go",
     "graphql/service/node/mutation_utils.go",
     "cmd/run.go",
     "dae/run.go",
@@ -84,6 +85,8 @@ class BackendPrepareTests(unittest.TestCase):
         self.assertIn('mergeRuntimeLatencyResults(merged, runtimeResults)', cache)
         self.assertNotIn('resolver.TestedAtV.After', cache)
         self.assertIn('source: String!', (self.root / "graphql/service/node/schema.go").read_text(encoding="utf-8"))
+        overview_schema = (self.root / "graphql/service/general/schema.go").read_text(encoding="utf-8")
+        self.assertIn("type RuntimeOverview {\n  updatedAt: Time!\n  connectionsAt: Time\n  totalsAt: Time", overview_schema)
         self.assertEqual((self.root / "webrender/router_assets.go").read_bytes(), (ROOT / "openwrt/wing/web_assets.go").read_bytes())
         self.assertIn("return routerCheckConn(conn), nil", (self.root / "dae-core/component/outbound/dialer/dialer.go").read_text(encoding="utf-8"))
         self.assertIn("defer routerFinishHealthResponse(resp, cancel)", (self.root / "dae-core/component/outbound/dialer/connectivity_check.go").read_text(encoding="utf-8"))
