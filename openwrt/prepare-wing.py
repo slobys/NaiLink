@@ -132,6 +132,15 @@ def router_health_http(text):
 
 
 def router_health_dialer(text):
+    if 'routerReady *routerReadyTLS' not in text:
+        for anchor, replacement in (
+            ('type Dialer struct {', 'type Dialer struct {\n\trouterReady *routerReadyTLS'),
+            ('d.Dialer = dialer', 'd.Dialer = dialer\n\td.routerReady = newRouterReadyTLS(d)'),
+            ('func (d *Dialer) Close() error {\n\td.cancel()', 'func (d *Dialer) Close() error {\n\td.cancel()\n\td.routerReady.close()'),
+        ):
+            if text.count(anchor) != 1:
+                raise ValueError("Unknown dialer lifetime; review WebSocket preparation")
+            text = text.replace(anchor, replacement)
     text = text.replace('return &netproxy.FakeNetConn{\n\t\t\t\t\tConn:  conn,\n\t\t\t\t\tLAddr: nil,\n\t\t\t\t\tRAddr: nil,\n\t\t\t\t}, nil', 'return routerCheckConn(conn), nil', 1)
     if 'IdleConnTimeout:       idleTimeout,' in text:
         return text
@@ -293,7 +302,53 @@ def router_control_dial(text):
 '''
 
 
+def router_youtube_udp(text):
+    if 'routerPreferYouTubeTCP(' in text:
+        return text
+    dial = '\t\t\t\treturn &DialOption{\n\t\t\t\t\t// Keep fixed-IP target'
+    failure = 'if stderrors.Is(err, ob.ErrNoAliveDialer) || stderrors.Is(err, ErrEndpointFailed) {'
+    if text.count(dial) != 1 or text.count(failure) != 1:
+        raise ValueError("Review UDP dial selection before enabling YouTube TCP preference")
+    return text.replace(dial, '''				if res.Dialer != nil && ueKey.Dst.Port() != 0 && routerPreferYouTubeTCP(isQuicInitial, realDst.Port(), domain, res.Dialer.Property()) {
+					return nil, errRouterPreferYouTubeTCP
+				}
+''' + dial).replace(failure, 'if err == errRouterPreferYouTubeTCP || ' + failure[3:])
+
+
 def router_dns_recovery(text):
+    if 'c.routerDNSOverlap(' not in text:
+        marker = '// Per-attempt timeout derived from request context:'
+        if text.count(marker) != 1:
+            raise ValueError("DNS recovery entry point no longer matches upstream")
+        text = text.replace(marker, '''if routerDNSCanOverlap(ctx, upstream, primaryDialArg, data) {
+		select {
+		case routerDNSOverlapSlot <- struct{}{}:
+			return c.routerDNSOverlap(ctx, upstream, primaryDialArg, data, 1100*time.Millisecond, routerDNSOverlapSlot)
+		default:
+		}
+	}
+
+	''' + marker, 1)
+    if 'routerUDPBackup bool' not in text:
+        marker = 'type dialArgument struct {'
+        fallback = '// For tcp+udp upstream, perform immediate same-request fallback:'
+        if text.count(marker) != 1 or text.count(fallback) != 1:
+            raise ValueError("DNS transport selection patch no longer matches upstream")
+        text = text.replace(marker, marker + '\n\trouterUDPBackup bool', 1)
+        text = text.replace(fallback, '''if upstream != nil && upstream.Scheme == dns.UpstreamScheme_TCP_UDP &&
+		primaryDialArg.l4proto == consts.L4ProtoStr_TCP && primaryDialArg.routerUDPBackup {
+		backup := *primaryDialArg
+		backup.l4proto, backup.routerUDPBackup = consts.L4ProtoStr_UDP, false
+		backupCtx, cancel := context.WithTimeout(ctx, consts.DefaultDialTimeout)
+		defer cancel()
+		resp, backupErr := c.forwardWithDialArg(backupCtx, upstream, &backup, data)
+		if backupErr != nil {
+			return nil, &backup, fmt.Errorf("tcp forward failed: %w; udp fallback failed: %v", primaryErr, backupErr)
+		}
+		return resp, &backup, nil
+	}
+
+	''' + fallback, 1)
     if 'routerReplayFailed atomic.Bool' not in text:
         text = text.replace('type dnsControllerStore struct {', 'type dnsControllerStore struct {\n\trouterReplayFailed atomic.Bool')
     text = text.replace('c.rememberDnsKnowledge(dnsCacheBaseKey(k), v.OriginalDeadline)\n\t\tc.triggerBpfUpdateIfNeeded(v, now)',
@@ -339,6 +394,20 @@ def router_dns_transport(text):
     if 'stopCancel := routerDNSInterruptOnCancel(ctx, pc.conn)' not in text:
         text = text.replace(marker, '\tstopCancel := routerDNSInterruptOnCancel(ctx, pc.conn)\n\tdefer stopCancel()\n\n' + marker)
     text = text.replace('pc.writeMu.Unlock()\n\n\tif err != nil {', 'pc.writeMu.Unlock()\n\tif ctx.Err() != nil { pc.Close(); return nil, ctx.Err() }\n\n\tif err != nil {')
+    if 'routerWSWaiters *atomic.Int32' not in text:
+        marker = 'type connPool struct {'
+        begin = text.index('func (d *DoTCP) getPool()')
+        end = text.index('\n}', begin)
+        body = text[begin:end]
+        if body.count('return newConnPool(') != 1 or not body.endswith('\t})') or text.count(marker) != 1:
+            raise ValueError("DNS pool patch no longer matches upstream")
+        body = body.replace('return newConnPool(', 'p := newConnPool(')
+        text = text[:begin] + body[:-3] + '''		if d.dialArgument.routerUDPBackup {
+			p.routerWSWaiters = new(atomic.Int32)
+		}
+		return p
+	})''' + text[end:]
+        text = text.replace(marker, marker + '\n\trouterWSWaiters *atomic.Int32', 1)
     text = replace_go_function(text, 'func (d *DoQ) ForwardDNS(', '\treturn d.routerForwardDNS(ctx, data)')
     for kind in ('DoTCP', 'DoTLS'):
         text = replace_go_function(text, f'func (d *{kind}) ForwardDNS(', '\treturn routerForwardPipeline(ctx, data, d.getPConn)')
@@ -422,6 +491,12 @@ def router_apply_transactions(text):
 
 
 def router_bootstrap(text):
+    if 'routerPickDNSCandidate(dnsUpstream,' not in text:
+        marker = 'bestCandidate = pickBetterDnsDialerCandidate(bestCandidate, candidate)\n\t\t\tif bestCandidate.latency == 0 {'
+        if text.count(marker) != 1:
+            raise ValueError("DNS candidate patch no longer matches upstream")
+        text = text.replace(marker, '''bestCandidate = routerPickDNSCandidate(dnsUpstream, bestCandidate, candidate)
+			if bestCandidate.latency == 0 && !routerCheckDNSStream(dnsUpstream, bestCandidate) {''', 1)
     text = replace_go_function(text, 'func (c *ControlPlane) resolveIp46WithBootstrapResolvers(',
                                '\treturn c.routerResolveBootstrap(ctx, host, network, race, resolve)')
     text = text.replace('\t"github.com/daeuniverse/outbound/protocol/direct"\n', '')
@@ -602,6 +677,7 @@ func _fetchLinksContext(ctx context.Context, subscriptionLink string, transport 
         "dae/httpclient.go": ("ea4b8ec3cabf79d8d08c74931c7ed8877df7eae8da4855b73ccc2cf86f2a86fd", lambda value: (HERE / "wing/httpclient.go").read_text(encoding="utf-8")),
         "dae-core/component/interface_manager.go": ("c8a97c9851c2c21d7af3b48d1c2fc514a80e6c838dce25b9ef15888e02752d2c", lambda value: (HERE / "wing/interface_manager.go").read_text(encoding="utf-8")),
         "dae-core/control/dial.go": ("4e9948fde01eed541c5a828a83cdae8f74278ed55d95958e145bd1f113964bfe", router_control_dial),
+        "dae-core/control/udp.go": ("3932b7144f11ba05c8efeefe81a80f30f347763ff8233f30bef4a937422b1737", router_youtube_udp),
         "dae-core/control/dns_control.go": ("5f57ad79f164b45f226e0acc130f2b64c1ec4f0eaae90bef6368810339dd8fb8", router_dns_recovery),
         "dae-core/control/dns_control_cache_cleanup_test.go": ("1a4521b8392d843d6c36d60fda9ed14897aa0fe056480441bef1f2f6b09c544b", router_dns_expiry_test),
         "dae-core/control/dns.go": ("c1e0bc78f71bff6ef4f15ea02f9a078a3f1d7776537578155055999a9b2b28d2", router_dns_transport),
@@ -765,6 +841,8 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
         ("dae/router_geodata_update.go", "geodata_update.go"),
         ("dae/router_geodata_update_test.go", "geodata_update_test.go"),
         ("dae/router_core_manager.go", "core_manager.go"),
+        ("dae/router_core_video_dns.go", "core_video_dns.go"),
+        ("dae/router_core_video_dns_test.go", "core_video_dns_test.go"),
         ("dae/router_dae_serve.go", "dae_serve.go"),
         ("dae/router_dae_serve_test.go", "dae_serve_test.go"),
         ("dae/router_core_memory.go", "core_memory.go"),
@@ -851,6 +929,10 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
         ("graphql/router_udp_test.go", "udp_mutation_test.go"),
         ("dae-core/component/outbound/dialer/router_protocol_compat.go", "protocol_compat.go"),
         ("dae-core/component/outbound/dialer/router_protocol_compat_test.go", "protocol_compat_test.go"),
+        ("dae-core/component/outbound/dialer/router_ws_tcp.go", "ws_tcp.go"),
+        ("dae-core/component/outbound/dialer/router_ws_ready.go", "ws_ready.go"),
+        ("dae-core/component/outbound/dialer/router_ws_ready_test.go", "ws_ready_test.go"),
+        ("dae-core/component/outbound/dialer/router_ws_tcp_test.go", "ws_tcp_test.go"),
         ("dae-core/component/outbound/dialer/router_health_http.go", "health_http.go"),
         ("dae-core/common/router_worker_probe.go", "worker_probe.go"),
         ("dae-core/component/outbound/dialer/router_health_http_test.go", "health_http_test.go"),
@@ -878,6 +960,8 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
     # Shared recovery helpers apply to both real traffic and routed API dials.
     for relative, source in (
         ("dae-core/control/router_connection.go", "connection_recovery.go"),
+        ("dae-core/control/router_youtube_tcp.go", "youtube_tcp.go"),
+        ("dae-core/control/router_youtube_tcp_test.go", "youtube_tcp_test.go"),
         ("dae-core/control/router_connection_test.go", "connection_recovery_test.go"),
         ("dae-core/control/router_domain_first.go", "domain_first.go"),
         ("dae-core/control/router_domain_first_test.go", "domain_first_test.go"),
@@ -964,7 +1048,7 @@ def prepare(root):
         "dae-core/component/outbound/dialer/dialer.go", "dae-core/component/outbound/dialer/register.go",
         "dae-core/component/outbound/dialer/connectivity_check.go",
         "dae-core/component/interface_manager.go",
-        "dae-core/control/dial.go", "dae-core/control/dns_control.go",
+        "dae-core/control/dial.go", "dae-core/control/udp.go", "dae-core/control/dns_control.go",
         "dae-core/control/kern/tproxy.c",
         "dae-core/control/dns_control_cache_cleanup_test.go",
         "dae-core/control/dns.go", "dae-core/control/dns_lifecycle_test.go", "dae-core/control/control_plane.go",

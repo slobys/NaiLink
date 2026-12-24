@@ -2,6 +2,8 @@
 package control
 
 import (
+	"context"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -42,6 +44,88 @@ func (c *ControlPlane) SnapshotRestartDNS(limit int, now time.Time) map[string]*
 		return len(result) < limit
 	})
 	return result
+}
+
+// Visit only live AAAA questions. An as-is query belongs to the original
+// client's resolver and must not be reissued against another resolver.
+func (c *ControlPlane) RouterVisitVideoAAAA(now time.Time, visit func(string, time.Time)) {
+	d := c.ActiveDnsController()
+	if d == nil || d.dnsControllerStore == nil {
+		return
+	}
+	d.dnsCache.Range(func(k, v any) bool {
+		key, ok := k.(string)
+		if !ok || !strings.Contains(key, ".googlevideo.com.28") {
+			return true
+		}
+		base, scope, _ := strings.Cut(key, "|")
+		if !strings.HasSuffix(base, ".googlevideo.com.28") || strings.HasPrefix(scope, "asis") || scope == "reject" {
+			return true
+		}
+		cache, ok := v.(*DnsCache)
+		if !ok || cache == nil || !cache.Deadline.After(now) || !cache.OriginalDeadline.After(now) {
+			return true
+		}
+		for _, rr := range cache.Answer {
+			if ip, ok := rr.(*dnsmessage.AAAA); ok && ip.AAAA.To4() == nil && ip.AAAA.IsGlobalUnicast() && !ip.AAAA.IsPrivate() {
+				until := cache.OriginalDeadline
+				if cache.Deadline.Before(until) {
+					until = cache.Deadline
+				}
+				visit(strings.TrimSuffix(base, "28"), until)
+				break
+			}
+		}
+		return true
+	})
+}
+
+// Run a normal cache lookup/forward under the new plane's DNS policy.
+// No client packet exists here, so as-is has no safe destination.
+func (c *ControlPlane) RouterWarmVideoAAAA(ctx context.Context, host string) bool {
+	if c.ctx == nil || c.ctx.Err() != nil || ctx.Err() != nil || !strings.HasSuffix(host, ".googlevideo.com.") {
+		return false
+	}
+	d := c.ActiveDnsController()
+	if d == nil || d.dnsControllerStore == nil {
+		return false
+	}
+	rt := d.runtime()
+	if rt == nil || rt.routing == nil {
+		return false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	index, upstream, err := rt.routing.RequestSelect(ctx, host, dnsmessage.TypeAAAA)
+	if err != nil || upstream == nil || index == consts.DnsRequestOutboundIndex_AsIs || index == consts.DnsRequestOutboundIndex_Reject {
+		return false
+	}
+	if cap(d.concurrencyLimiter) > 0 {
+		select {
+		case d.concurrencyLimiter <- struct{}{}:
+			defer func() { <-d.concurrencyLimiter }()
+		default:
+			return false
+		}
+	}
+	loopback := netip.MustParseAddrPort("127.0.0.1:53")
+	req := &udpRequest{realSrc: loopback, src: loopback, realDst: loopback, routingResult: &bpfRoutingResult{Outbound: uint8(consts.OutboundControlPlaneRouting)}}
+	q := new(dnsmessage.Msg).SetQuestion(host, dnsmessage.TypeAAAA)
+	base := d.cacheKey(host, dnsmessage.TypeAAAA)
+	key := d.responseCacheKey(base, req, index, upstream)
+	if d.handleWithResponseWriter_(ctx, q, req, false, nil, index, upstream, key, base) != nil || ctx.Err() != nil {
+		return false
+	}
+	if cache := d.LookupDnsRespCache(key, false); cache != nil {
+		for _, rr := range cache.Answer {
+			if _, ok := rr.(*dnsmessage.AAAA); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type RouterGroupCandidate struct {

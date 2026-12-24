@@ -7,7 +7,7 @@ set -eu
 umask 077
 
 REPOSITORY=slobys/NaiLink
-release=openwrt-v0.6.95
+release=openwrt-v0.6.96
 asset_dir=''
 local_cores=0
 local_core_archive=''

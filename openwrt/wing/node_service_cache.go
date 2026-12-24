@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/daeuniverse/dae-wing/common"
 	"github.com/daeuniverse/dae-wing/dae"
 	"github.com/daeuniverse/dae-wing/db"
 	"github.com/daeuniverse/dae/component/outbound/dialer"
@@ -43,12 +42,21 @@ func interactiveProbeOption(ctx context.Context) (*dialer.GlobalOption, error) {
 type serviceCacheKey struct {
 	Core, Profile      string
 	Scope, Fingerprint [32]byte
+	NodeID             uint
 }
 
-var serviceCache = struct {
+const (
+	serviceCacheTTL   = 10 * time.Minute
+	serviceCacheLimit = 2000
+)
+
+type serviceResultCache struct {
 	sync.Mutex
-	values map[serviceCacheKey]testJobResult
-}{values: map[serviceCacheKey]testJobResult{}}
+	values     map[serviceCacheKey]testJobResult
+	nextExpiry time.Time
+}
+
+var serviceCache = serviceResultCache{values: map[serviceCacheKey]testJobResult{}}
 
 func serviceScope(ctx context.Context) ([32]byte, error) {
 	var config db.Config
@@ -67,11 +75,11 @@ func serviceScope(ctx context.Context) ([32]byte, error) {
 	return sha256.Sum256(data), nil
 }
 func cachedServiceResult(core, profile string, scope [32]byte, n *db.Node, force bool) (testJobResult, bool) {
-	key := serviceCacheKey{core, profile, scope, latencyNodeFingerprint(n)}
+	key := serviceCacheKey{core, profile, scope, latencyNodeFingerprint(n), n.ID}
 	serviceCache.Lock()
 	defer serviceCache.Unlock()
 	value, ok := serviceCache.values[key]
-	if force || time.Since(value.Tested) > 10*time.Minute {
+	if force || ok && time.Since(value.Tested) > serviceCacheTTL {
 		delete(serviceCache.values, key)
 		return testJobResult{}, false
 	}
@@ -82,22 +90,38 @@ func storeServiceResult(ctx context.Context, core, profile string, scope [32]byt
 	if db.DB(ctx).First(&current, r.NodeID).Error != nil || latencyNodeFingerprint(&current) != r.NodeFingerprintV {
 		return false
 	}
-	key := serviceCacheKey{core, profile, scope, r.NodeFingerprintV}
-	serviceCache.Lock()
-	defer serviceCache.Unlock()
-	for k, v := range serviceCache.values {
-		if time.Since(v.Tested) > 10*time.Minute {
-			delete(serviceCache.values, k)
+	key := serviceCacheKey{core, profile, scope, r.NodeFingerprintV, r.NodeID}
+	result := makeTestJobResult(r, "service")
+	serviceCache.put(key, result, time.Now())
+	return true
+}
+
+func (c *serviceResultCache) put(key serviceCacheKey, result testJobResult, now time.Time) {
+	c.Lock()
+	defer c.Unlock()
+	// A batch can store 1000 results. Skip the full scan until an entry
+	// could expire. Deletes and replacements may only make this bound early.
+	if now.After(c.nextExpiry) {
+		c.nextExpiry = time.Time{}
+		for k, v := range c.values {
+			expiry := v.Tested.Add(serviceCacheTTL)
+			if now.After(expiry) {
+				delete(c.values, k)
+			} else if c.nextExpiry.IsZero() || expiry.Before(c.nextExpiry) {
+				c.nextExpiry = expiry
+			}
 		}
 	}
-	if len(serviceCache.values) >= 2000 {
-		for k := range serviceCache.values {
-			delete(serviceCache.values, k)
+	if _, exists := c.values[key]; !exists && len(c.values) >= serviceCacheLimit {
+		for k := range c.values {
+			delete(c.values, k)
 			break
 		}
 	}
-	serviceCache.values[key] = testJobResult{common.EncodeCursor(r.NodeID), r.LatencyMsV, r.AliveVal, r.TestedAtV, r.MessageV, "service"}
-	return true
+	c.values[key] = result
+	if expiry := result.Tested.Add(serviceCacheTTL); c.nextExpiry.IsZero() || expiry.Before(c.nextExpiry) {
+		c.nextExpiry = expiry
+	}
 }
 func ServiceResults(ctx context.Context, ids []graphql.ID, profile string) (string, error) {
 	if len(ids) > 1000 || profile != "proxy" && profile != "ai" && profile != "netflix" {

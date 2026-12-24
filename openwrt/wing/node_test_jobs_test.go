@@ -48,6 +48,17 @@ func waitJob(t *testing.T, id string) testJobStatus {
 }
 func jobFixture(t *testing.T) []graphql.ID {
 	t.Helper()
+	// Operation keys are deliberately stable in the retry tests. A fresh
+	// database must not inherit completed jobs from a previous test run.
+	latencyJobs.Lock()
+	previousJobs := latencyJobs.jobs
+	latencyJobs.jobs = make(map[string]*latencyJob)
+	latencyJobs.Unlock()
+	t.Cleanup(func() {
+		latencyJobs.Lock()
+		latencyJobs.jobs = previousJobs
+		latencyJobs.Unlock()
+	})
 	latencyOptionFixture(t)
 	var ids []graphql.ID
 	for range 4 {
@@ -59,6 +70,27 @@ func jobFixture(t *testing.T) []graphql.ID {
 	}
 	return ids
 }
+func TestLatencyJobPublishesVerifiedReuseInSnapshot(t *testing.T) {
+    cold, reused := int32(405), int32(0)
+    record := &LatencyResolver{NodeID: 42, LatencyMsV: &cold, SteadyMsV: &reused, AliveVal: true}
+    job := latencyJob{status: testJobStatus{Core: "dae", Total: 1}, seen: map[uint]bool{}}
+    job.record(context.Background(), record)
+    var result testJobStatus
+    if err := json.Unmarshal([]byte(job.snapshot(0)), &result); err != nil {
+        t.Fatal(err)
+    }
+    if len(result.Results) != 1 {
+        t.Fatal("test result did not reach the background job")
+    }
+    row := result.Results[0]
+    if row.Latency == nil || *row.Latency != cold || row.Steady == nil || *row.Steady != 0 || row.Source != "manual" {
+        t.Fatalf("cold and verified reuse must both be serialized: %+v", row)
+    }
+    if service := makeTestJobResult(record, "service"); service.Steady != nil {
+        t.Fatal("service results must not report a reuse measurement")
+    }
+}
+
 func TestLatencyJobBoundAndNoImplicitProbes(t *testing.T) {
 	for _, ids := range [][]graphql.ID{nil, make([]graphql.ID, 1001)} {
 		if _, err := StartLatencyJob(context.Background(), ids, strings.Repeat("a", 32)); err == nil {
@@ -130,7 +162,11 @@ func TestLatencyJobCancelDrainsAndLeavesUnfinishedNodesForResume(t *testing.T) {
 	}
 	var s testJobStatus
 	_ = json.Unmarshal([]byte(raw), &s)
-	<-started
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("new job never entered target resolution")
+	}
 	if _, err = StartLatencyJob(context.Background(), ids, strings.Repeat("d", 32)); err == nil || err.Error() != "latency_job_busy" {
 		t.Fatal("allowed overlapping job", err)
 	}

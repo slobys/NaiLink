@@ -132,6 +132,118 @@ func checkWorkerProfile(t *testing.T, profile sbObject, binary string, args ...s
 	}
 }
 
+func TestRouterCoreYouTubeGroupScope(t *testing.T) {
+	ws := sbObject{"type": "ws"}
+	outs := []sbObject{
+		{"type": "vless", "tag": "a", "transport": ws},
+		{"type": "vmess", "tag": "b", "transport": ws},
+		{"type": "trojan", "tag": "c", "transport": ws},
+		{"type": "hysteria2", "tag": "d"},
+		{"type": "trojan", "tag": "chain", "transport": ws, "detour": "a"},
+		{"type": "shadowsocks", "tag": "plugin", "transport": ws},
+		{"type": "vless", "tag": "other", "transport": sbObject{"type": "grpc"}},
+		{"type": "selector", "tag": "fixed", "outbounds": []string{"c"}},
+		{"type": "urltest", "tag": "all", "outbounds": []string{"a", "b"}},
+	}
+	for _, m := range []string{"unknown", "d", "chain", "plugin", "other", "direct"} {
+		outs = append(outs, sbObject{"type": "urltest", "tag": "mixed:" + m, "outbounds": []string{"a", m}})
+	}
+	if groups := nativeYouTubeTCPGroups(outs); !groups["all"] || !groups["fixed"] || len(groups) != 2 {
+		t.Fatal(groups)
+	}
+	compiler := new(mhRuleCompiler)
+	guard := nativeYouTubeReject(nil)
+	guard["protocol"] = "quic"
+	guard["domain_suffix"] = []string{"example.com"}
+	if _, err := compiler.match(guard); err == nil {
+		t.Fatal("unexpected widening of unrelated protocol match")
+	}
+}
+
+func TestRouterCoreYouTubeNoWebSocketRoute(t *testing.T) {
+	conf, dirs := coreFixtureConfig(t)
+	for _, tc := range []string{"socks", "direct"} {
+		if tc == "direct" {
+			conf.Node[0] = "fixture:vless://00000000-0000-0000-0000-000000000001@example.test:443?type=ws&security=tls"
+			conf.Routing.Fallback = "direct"
+		}
+		profile, _, err := singBoxConfig(conf, dirs, sbPorts{Mixed: 39001, API: 39002, DNS: 39003, Secret: "fixture"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile["dns"].(sbObject)["reverse_mapping"] != nil {
+			t.Fatalf("%s: unrelated DNS behavior changed", tc)
+		}
+	}
+}
+
+func TestRouterCoreYouTubePreference(t *testing.T) {
+	for _, engine := range []string{"sing-box", "mihomo"} {
+		for _, dial := range []string{"domain", "ip"} {
+			t.Run(engine+"/"+dial, func(t *testing.T) {
+				conf, dirs := coreFixtureConfig(t)
+				conf.Global.DialMode = dial
+				conf.Node[0] = "fixture:vless://00000000-0000-0000-0000-000000000001@example.test:443?type=ws&security=tls"
+				// A direct rule precedes an explicit proxy rule and a proxy fallback.
+				conf.Routing.Rules[3].Outbound.Name = "proxy"
+				key := restartConfigKey(conf)
+				ports := sbPorts{Mixed: 39001, API: 39002, DNS: 39003, Secret: "fixture"}
+				for _, transparent := range []bool{false, true} {
+					p, _, err := coreCanonicalConfig(conf, dirs, ports, transparent, engine)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if key != restartConfigKey(conf) {
+						t.Fatal("changed source configuration")
+					}
+					if enabled := p["dns"].(sbObject)["reverse_mapping"] == true; enabled != (transparent && engine == "sing-box") {
+						t.Fatalf("unexpected DNS fallback for %s transparent=%t: %t", engine, transparent, enabled)
+					}
+					rules := mhObjects(p["route"].(sbObject)["rules"])
+					if !transparent {
+						for _, rule := range rules {
+							if rule["action"] == "reject" {
+								t.Fatal("changed probe routing")
+							}
+						}
+						continue
+					}
+					if len(rules) < 8 || rules[0]["action"] != "sniff" || rules[1]["action"] != "hijack-dns" ||
+						rules[4]["outbound"] != "direct" || rules[5]["action"] != "reject" || rules[6]["outbound"] != "group:proxy" ||
+						rules[7]["action"] != "reject" {
+						t.Fatal("wrong route priority", rules)
+					}
+					sub := mhObjects(rules[5]["rules"])
+					if len(sub) != 2 || rules[5]["mode"] != "and" || sub[0]["rule_set"] == nil ||
+						sub[0]["outbound"] != nil || sub[0]["action"] != nil || sub[0]["override_domain"] != nil {
+						t.Fatal("explicit match must stay conditional", sub)
+					}
+					for _, test := range []sbObject{sub[1], rules[7]} {
+						if strings.Join(mhStrings(test["domain_suffix"]), ",") != "youtube.com,googlevideo.com,youtube-nocookie.com" ||
+							strings.Join(mhStrings(test["network"]), ",") != "udp" || strings.Join(mhStrings(test["port"]), ",") != "443" ||
+							test["protocol"] != nil {
+							t.Fatal("unexpected scope", test)
+						}
+					}
+					if engine == "mihomo" {
+						mh, err := mihomoFromCanonical(p, conf, ports)
+						if err != nil {
+							t.Fatal(err)
+						}
+						lines := mhStrings(mh["rules"])
+						for _, i := range []int{3, 5} {
+							if len(lines) <= i || !strings.HasSuffix(lines[i], ",REJECT") || !strings.Contains(lines[i], "NETWORK,UDP") ||
+								!strings.Contains(lines[i], "DST-PORT,443") || !strings.Contains(lines[i], "DOMAIN-SUFFIX,googlevideo.com") {
+								t.Fatal("wrong mihomo rule", lines)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestRouterCorePreservesDomainDialAfterRouteSelection(t *testing.T) {
 	conf, dirs := coreFixtureConfig(t)
 	for _, mode := range []string{"domain", "ip"} {

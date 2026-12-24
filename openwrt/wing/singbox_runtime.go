@@ -274,6 +274,7 @@ func routerCheckSingBoxProfile(ctx context.Context, profile sbObject) error {
 }
 
 type routerSingBoxSession struct {
+	videoTCP      bool
 	tpCancel      context.CancelFunc
 	tpDone        chan struct{}
 	engine        string
@@ -362,6 +363,7 @@ func newRouterNativeSession(ctx context.Context, log *logrus.Logger, conf *daeCo
 			}
 		}
 	}
+	videoTCP := transparent && ports.Mode == "tproxy" && nativeVideoDNS(profile)
 	program, hasTor := routerSingBoxBinary, false
 	var bridge *mhDNSBridge
 	if engine == "mihomo" {
@@ -413,6 +415,7 @@ func newRouterNativeSession(ctx context.Context, log *logrus.Logger, conf *daeCo
 	}
 	s := &routerSingBoxSession{engine: engine, dnsBridge: bridge, done: make(chan error, 1), exit: make(chan struct{}), ports: ports, dir: dir, conf: conf, dirs: dirs, transparent: transparent, log: log, hasTor: hasTor}
 	s.conf, s.nodeDNSBridge = originalConf, nodeDNSBridge
+	s.videoTCP = videoTCP
 	data, err := json.Marshal(profile)
 	if err != nil {
 		_ = os.RemoveAll(dir)

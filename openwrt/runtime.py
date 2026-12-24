@@ -8,8 +8,61 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import zipfile
 
 from build import ARCHITECTURES, HERE, prepare_sdk, verify_elf
+
+
+def vless_modfile(wing, stage):
+    """Build from an isolated copy of the exact pinned outbound module.
+
+    Its delayed TCP header callback writes the constructor's named return
+    variable and emits an empty WS frame even after a normal first write.
+    Keep server-first support, sharing the writer lock and onceWrite flag.
+    Never edit the module cache, submodule go.mod, or upstream go.sum.
+    """
+    module = "github.com/olicesx/outbound"
+    version = "v0.0.0-sticky-ip.0.20260421051008-8de5a31bdbe1"
+    pin = f"replace github.com/daeuniverse/outbound => {module} {version}"
+    mod = (wing / "go.mod").read_text()
+    if mod.splitlines().count(pin) != 1:
+        raise ValueError("Review VLESS timer fix for changed outbound version")
+    path = stage / "router.mod"
+    path.write_text(mod, newline="\n")
+    path.with_suffix(".sum").write_bytes((wing / "go.sum").read_bytes())
+    info = json.loads(subprocess.check_output(
+        ["go", "mod", "download", "-modfile=" + str(path), "-json", module + "@" + version], cwd=wing))
+    if info["Sum"] != "h1:HmxvqX/4f1RaaynWIM9IMWDQkTWfAVWsC4ogmryTjJo=":
+        raise ValueError("Unrecognized outbound module")
+    with zipfile.ZipFile(info["Zip"]) as archive:
+        archive.extractall(stage)
+    copy = stage / (module + "@" + version)
+    source = copy / "protocol/vless/conn.go"
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "6b0377c14fcb2279101874e2165e34a4ff9f7c44630f4f081c1263a1817933b6":
+        raise ValueError("Unrecognized VLESS constructor")
+    text = raw.decode()
+    start = text.index('if metadata.Network == "tcp" && metadata.IsClient {')
+    end = text.index('if metadata.Flow != "" {', start)
+    # Install the timer after all fallible setup. Capture a fully initialized
+    # local pointer, never the constructor's return variables.
+    timer = '''if metadata.Network == "tcp" && metadata.IsClient {
+		client := c
+		time.AfterFunc(100*time.Millisecond, func() {
+			client.writeMutex.Lock()
+			defer client.writeMutex.Unlock()
+			if !client.onceWrite {
+				_, _ = client.write(nil)
+			}
+		})
+	}
+	'''
+    text = text[:start] + text[end:]
+    pos = text.index("return c, nil", start)
+    source.write_text(text[:pos] + timer + text[pos:], newline="\n")
+    path.write_text(mod.replace(pin, 'replace github.com/daeuniverse/outbound => ' + json.dumps(str(copy))), newline="\n")
+    return path
 
 
 def verify_web_bundle(web, bundled):
@@ -69,8 +122,11 @@ def main():
         env["PATH"] = str(compilers[0].parent) + os.pathsep + env.get("PATH", "")
         env["GO_LDFLAGS"] = "-linkmode=external -extldflags=-static"
     subprocess.run(["python3", str(HERE / "prepare-wing.py"), str(wing)], check=True)
-    subprocess.run(["make", "APPNAME=daed", "VERSION=" + args.version, "WEB_DIST=" + str(web),
-                    "OUTPUT=" + str(output / "daed"), "bundle"], cwd=wing, env=env, check=True)
+    with tempfile.TemporaryDirectory(prefix="nailink-outbound-") as tmp:
+        modfile = vless_modfile(wing, Path(tmp))
+        build_env = dict(env, GOFLAGS=(env.get("GOFLAGS", "") + " -modfile=" + str(modfile)).strip())
+        subprocess.run(["make", "APPNAME=daed", "VERSION=" + args.version, "WEB_DIST=" + str(web),
+                        "OUTPUT=" + str(output / "daed"), "bundle"], cwd=wing, env=build_env, check=True)
     verify_web_bundle(web, wing / "webrender/web")
     # The helpers do not use SQLite and remain pure Go on every architecture.
     env["CGO_ENABLED"] = "0"

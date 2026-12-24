@@ -11,6 +11,11 @@ export function hasMeasuredLatency(result?: NodeLatencyProbeResult) {
   return result?.alive === true && Number.isFinite(result.latencyMs) && result.latencyMs! >= 0
 }
 
+export function hasReusedLatency(result?: NodeLatencyProbeResult) {
+  const steadyMs = result?.steadyMs
+  return result?.source === 'manual' && hasMeasuredLatency(result) && steadyMs != null && Number.isFinite(steadyMs) && steadyMs >= 0
+}
+
 export function formatLatencyDescription(result: NodeLatencyProbeResult | undefined, t: TFunction) {
   if (!result) return undefined
   const source = t(
@@ -25,8 +30,7 @@ export function formatLatencyDescription(result: NodeLatencyProbeResult | undefi
     result.source === 'manual' && hasMeasuredLatency(result)
       ? t('latency.coldMeasurement', { ms: result.latencyMs })
       : ''
-  const steady =
-    result.source === 'manual' && result.steadyMs != null ? t('latency.steadyMeasurement', { ms: result.steadyMs }) : ''
+  const steady = hasReusedLatency(result) ? t('latency.steadyMeasurement', { ms: result.steadyMs }) : ''
   return [source, measured, steady, time].filter(Boolean).join(' · ')
 }
 

@@ -57,17 +57,103 @@ func RouterDiagnoseWebsite(ctx context.Context, target string) string {
 	return string(value)
 }
 
+func websiteDiagnosisTarget(target string) (host, path string) {
+	switch target {
+	case "chatgpt":
+		return "chatgpt.com", "/"
+	case "gemini":
+		return "gemini.google.com", "/"
+	case "google":
+		return "www.google.com", "/generate_204"
+	case "youtube":
+		return "www.youtube.com", "/generate_204"
+	case "github":
+		return "github.com", "/robots.txt"
+	default:
+		return "", ""
+	}
+}
+
+func (o *websiteObservation) trace(start time.Time) *httptrace.ClientTrace {
+	var handshake, written time.Time
+	return &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { handshake = time.Now() },
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			o.record("tls", time.Since(handshake))
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				o.mu.Lock()
+				written = time.Now()
+				o.mu.Unlock()
+			}
+		},
+		GotFirstResponseByte: func() {
+			now := time.Now()
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.ms["ttfb"] = now.Sub(start).Milliseconds()
+			if !written.IsZero() && !now.Before(written) {
+				o.ms["responseWait"] = now.Sub(written).Milliseconds()
+			}
+		},
+	}
+}
+
+// Only the two explicit 204 diagnostics make a second request. Each diagnosis
+// owns a fresh transport. Never let a retry on a stale socket open a new tunnel
+// or overwrite the first request's DNS, TLS, route or first-byte observations.
+func measureWebsite(ctx context.Context, transport *http.Transport, obs *websiteObservation, address string, pair bool) routerConnectivitySample {
+	client := &http.Client{Transport: transport}
+	method := http.MethodHead
+	var reuseOnly atomic.Bool
+	if pair {
+		method = http.MethodGet
+		// The subscription client deliberately closes each request. Only this
+		// private diagnostic clone can keep one idle connection for the pair.
+		transport.DisableKeepAlives = false
+		transport.MaxIdleConnsPerHost = 1
+		transport.MaxConnsPerHost = 1
+		dial := transport.DialContext
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if reuseOnly.Load() {
+				return nil, net.ErrClosed
+			}
+			return dial(ctx, network, addr)
+		}
+	}
+	first := httptrace.WithClientTrace(ctx, obs.trace(time.Now()))
+	sample := routerCheckConnectivityRequest(first, client, address, method)
+	if !pair || sample.HTTPStatus != http.StatusNoContent {
+		return sample
+	}
+	reuseOnly.Store(true)
+	select {
+	case <-ctx.Done():
+		return sample
+	case <-time.After(100 * time.Millisecond):
+	}
+	warm, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var reused atomic.Bool
+	warm = httptrace.WithClientTrace(warm, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+	})
+	reply := routerCheckConnectivityRequest(warm, client, address, method)
+	if reused.Load() && reply.HTTPStatus == http.StatusNoContent && reply.LatencyMs != nil {
+		obs.mu.Lock()
+		obs.ms["reuse"] = *reply.LatencyMs
+		obs.mu.Unlock()
+	}
+	return sample
+}
+
 func routerDiagnoseWebsite(ctx context.Context, target string) websiteDiagnosis {
 	failure := func(code string) websiteDiagnosis {
 		return websiteDiagnosis{routerConnectivitySample: routerConnectivitySample{Status: "error", Code: code}}
 	}
-	var host string
-	switch target {
-	case "chatgpt":
-		host = "chatgpt.com"
-	case "gemini":
-		host = "gemini.google.com"
-	default:
+	host, path := websiteDiagnosisTarget(target)
+	if host == "" {
 		return failure("invalid_target")
 	}
 	key, state := routerConnectivitySnapshot()
@@ -105,16 +191,7 @@ func routerDiagnoseWebsite(ctx context.Context, target string) websiteDiagnosis 
 		}
 		return conn, err
 	}
-	start := time.Now()
-	var handshake time.Time
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		TLSHandshakeStart: func() { handshake = time.Now() },
-		TLSHandshakeDone: func(tls.ConnectionState, error) {
-			observation.record("tls", time.Since(handshake))
-		},
-		GotFirstResponseByte: func() { observation.record("ttfb", time.Since(start)) },
-	})
-	sample := routerCheckConnectivityHTTP(ctx, &http.Client{Transport: transport}, "https://"+host+"/")
+	sample := measureWebsite(ctx, transport, observation, "https://"+host+path, path == "/generate_204")
 	if routeStarted.Load() {
 		select {
 		case <-routeFound:

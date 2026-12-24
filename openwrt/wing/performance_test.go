@@ -154,6 +154,74 @@ func TestNativeProbeSeparatesColdAndVerifiedReuse(t *testing.T) {
 	}
 }
 
+func TestProbeChoosesFirstResponseBeforeWaitingForReuse(t *testing.T) {
+    slowStarted := make(chan struct{})
+    firstWarm := make(chan struct{})
+    loserCanceled := make(chan struct{})
+    var fastRequests, slowRequests atomic.Int32
+    const warmDelay = 105 * time.Millisecond
+    first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if fastRequests.Add(1) == 1 {
+            select {
+            case <-slowStarted:
+            case <-r.Context().Done():
+                return
+            }
+        } else {
+            close(firstWarm)
+            time.Sleep(warmDelay)
+        }
+        w.WriteHeader(http.StatusNoContent)
+    }))
+    defer first.Close()
+    second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if slowRequests.Add(1) == 1 {
+            close(slowStarted)
+            select {
+            case <-firstWarm:
+                select {
+                case <-r.Context().Done():
+                    close(loserCanceled)
+                    return
+                case <-time.After(20 * time.Millisecond):
+                }
+            case <-r.Context().Done():
+                close(loserCanceled)
+                return
+            }
+        }
+        w.WriteHeader(http.StatusNoContent)
+    }))
+    defer second.Close()
+
+    dial := routerProbeDialFunc(func(ctx context.Context, network, address string) (net.Conn, error) {
+        host, _, err := net.SplitHostPort(address)
+        if err != nil {
+            return nil, err
+        }
+        listener := first.Listener
+        if host == "2001:db8::1" {
+            listener = second.Listener
+        }
+        return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+    })
+    result := routerProbeHTTPTimeout(context.Background(), dial, daeConfig.Global{
+        TcpCheckUrl: []string{"http://probe.test/generate_204", "192.0.2.1", "2001:db8::1"},
+        TcpCheckHttpMethod: http.MethodHead,
+    }, time.Second)
+    if !result.Alive || result.SteadyMs == nil || *result.SteadyMs < int32(warmDelay.Milliseconds()) {
+        t.Fatalf("result did not use the first successful connection: %+v", result)
+    }
+    select {
+    case <-loserCanceled:
+    case <-time.After(time.Second):
+        t.Fatal("slower address was left running")
+    }
+    if fastRequests.Load() != 2 || slowRequests.Load() != 1 {
+        t.Fatalf("unexpected requests: winning=%d losing=%d", fastRequests.Load(), slowRequests.Load())
+    }
+}
+
 func TestNativeProbeDoesNotInventReuseForClosingServer(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

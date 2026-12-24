@@ -542,6 +542,10 @@ func (m *routerCoreManager) switchWithUpdate(ctx context.Context, target string,
 			return errors.New("core_update_config_rejected")
 		}
 	}
+	var videoNames *videoDNSNames
+	if !m.dry && conf != nil && conf != EmptyConfig && mode == "tproxy" && oldState.Mode == "tproxy" {
+		videoNames = snapshotVideoDNS(old)
+	}
 	if old != nil {
 		stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err = old.Stop(stopCtx)
@@ -577,6 +581,7 @@ func (m *routerCoreManager) switchWithUpdate(ctx context.Context, target string,
 			if update {
 				routercore.FinishCoreBackup(binary, pending.Operation, true)
 			}
+			m.resumeVideoDNS(candidate, videoNames)
 			m.log.WithField("core", target).Info("Core switch confirmed")
 			return nil
 		}
@@ -635,6 +640,7 @@ func (m *routerCoreManager) switchWithUpdate(ctx context.Context, target string,
 	if update {
 		routercore.FinishCoreBackup(binary, pending.Operation, false)
 	}
+	m.resumeVideoDNS(restored, videoNames)
 	m.log.WithField("core", oldState.Current).Warn("Core switch failed; previous core restored")
 	return errors.New("core_rolled_back")
 }
@@ -654,6 +660,20 @@ func (m *routerCoreManager) startInitial(state routercore.State, conf *daeConfig
 	ctx, cancel := context.WithTimeout(context.Background(), routerCoreStartTimeout(conf))
 	initial, err := m.start(routerModeContext(ctx, state.Mode), state.Current, conf)
 	cancel()
+	// A verified startup after a previous exit supersedes its persisted
+	// failure. API-only startup has not verified the forwarding path.
+	if err == nil && state.Phase == "failed" && !m.dry && conf != nil && conf != EmptyConfig {
+		restored := state
+		restored.Phase, restored.Code, restored.Running = "stable", "core_restarted", true
+		restored.Target, restored.TargetMode = "", ""
+		if saveErr := m.save(restored, "starting"); saveErr != nil {
+			if stopErr := routerStopSession(initial); stopErr != nil {
+				return nil, state, errors.New("core_cleanup_failed")
+			}
+			return nil, state, saveErr
+		}
+		return initial, restored, nil
+	}
 	if err == nil || state.Current == "dae" || err.Error() == "core_cleanup_failed" {
 		return initial, state, err
 	}

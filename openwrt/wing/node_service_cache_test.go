@@ -58,13 +58,36 @@ func TestServiceJobCachedCompletionAndNoLatencyPollution(t *testing.T) {
 	ids := jobFixture(t)
 	ctx := context.Background()
 	scope, _ := serviceScope(ctx)
-	for _, id := range ids {
+	// jobFixture deliberately uses the same link for four different rows.
+	want := map[graphql.ID]bool{}
+	for i, id := range ids {
 		decoded, _ := common.DecodeCursor(id)
 		var n db.Node
 		db.DB(ctx).First(&n, decoded)
-		message := "service_accessible"
-		storeServiceResult(ctx, "dae", "proxy", scope, &LatencyResolver{NodeID: n.ID, NodeFingerprintV: latencyNodeFingerprint(&n), TestedAtV: time.Now(), AliveVal: true, MessageV: &message})
+		want[id] = i%2 == 0
+		if !storeServiceResult(ctx, "dae", "proxy", scope, &LatencyResolver{NodeID: n.ID, NodeFingerprintV: latencyNodeFingerprint(&n), TestedAtV: time.Now(), AliveVal: want[id]}) {
+			t.Fatal("could not seed result")
+		}
 	}
+	check := func(rows []testJobResult) {
+		t.Helper()
+		seen := map[graphql.ID]bool{}
+		for _, r := range rows {
+			if alive, ok := want[r.ID]; !ok || seen[r.ID] || r.Alive != alive || r.Source != "service" {
+				t.Fatalf("wrong or repeated service result for %s", r.ID)
+			}
+			seen[r.ID] = true
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("got %d distinct IDs, want %d", len(seen), len(want))
+		}
+	}
+	saved, err := ServiceResults(ctx, ids, "proxy")
+	var rows []testJobResult
+	if err != nil || json.Unmarshal([]byte(saved), &rows) != nil {
+		t.Fatal("reading cache failed", err)
+	}
+	check(rows)
 	raw, err := StartServiceJob(ctx, ids, strings.Repeat("s", 32), "proxy", false)
 	if err != nil {
 		t.Fatal(err)
@@ -80,12 +103,46 @@ func TestServiceJobCachedCompletionAndNoLatencyPollution(t *testing.T) {
 	if _, err = StartLatencyJob(ctx, ids, strings.Repeat("s", 32)); err == nil {
 		t.Fatal("latency reused service operation")
 	}
-	for _, r := range s.Results {
-		if r.Source != "service" {
-			t.Fatal("mixed ordinary latency")
-		}
+	check(s.Results)
+	var firstNode db.Node
+	decoded, _ := common.DecodeCursor(ids[0])
+	if err := db.DB(ctx).First(&firstNode, decoded).Error; err != nil {
+		t.Fatal(err)
 	}
+	if _, ok := cachedServiceResult("dae", "proxy", scope, &firstNode, true); ok {
+		t.Fatal("force refresh used the cache")
+	}
+	delete(want, ids[0])
+	saved, err = ServiceResults(ctx, ids, "proxy")
+	if err != nil || json.Unmarshal([]byte(saved), &rows) != nil {
+		t.Fatal("reading cache after refresh failed", err)
+	}
+	check(rows)
 	if _, err = CancelServiceJob(strings.Repeat("x", 32)); err != nil {
 		t.Fatal("unknown cancellation not idempotent")
+	}
+}
+
+func TestServiceCacheOutOfOrderExpiryAndCapacity(t *testing.T) {
+	c := serviceResultCache{values: make(map[serviceCacheKey]testJobResult)}
+	now := time.Now()
+	fresh := testJobResult{Tested: now}
+	for id := uint(1); id <= serviceCacheLimit; id++ {
+		c.put(serviceCacheKey{NodeID: id}, fresh, now)
+	}
+	// An earlier probe may finish later. Updating this node at capacity
+	// must not evict an unrelated result.
+	first := serviceCacheKey{NodeID: 1}
+	c.put(first, testJobResult{Tested: now.Add(-serviceCacheTTL + time.Second)}, now)
+	if len(c.values) != serviceCacheLimit || !c.nextExpiry.Equal(now.Add(time.Second)) {
+		t.Fatal("replacement changed capacity or missed earlier expiry")
+	}
+	c.put(serviceCacheKey{NodeID: serviceCacheLimit + 1}, fresh, now.Add(2*time.Second))
+	if _, ok := c.values[first]; ok || len(c.values) != serviceCacheLimit {
+		t.Fatal("expired result was not reclaimed before eviction")
+	}
+	c.put(serviceCacheKey{NodeID: serviceCacheLimit + 2}, fresh, now.Add(3*time.Second))
+	if len(c.values) != serviceCacheLimit {
+		t.Fatal("cache exceeded its bound")
 	}
 }

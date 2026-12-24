@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -160,6 +161,48 @@ func routerWorkerProbeNodes(outbounds []sbObject) map[string]bool {
 	return worker
 }
 
+// Native routing precedes urltest's per-connection selection. Only a group
+// with exclusively single-hop WS members has a predictable transport.
+func nativeYouTubeTCPGroups(outbounds []sbObject) map[string]bool {
+	ws := make(map[string]bool)
+	for _, out := range outbounds {
+		switch out["type"] {
+		case "vless", "vmess", "trojan":
+			tr, _ := out["transport"].(sbObject)
+			if tr["type"] == "ws" && out["detour"] == nil {
+				ws[mhString(out["tag"])] = true
+			}
+		}
+	}
+	groups := make(map[string]bool)
+	for _, out := range outbounds {
+		if out["type"] != "selector" && out["type"] != "urltest" {
+			continue
+		}
+		members := mhStrings(out["outbounds"])
+		if len(members) != 0 && !slices.ContainsFunc(members, func(member string) bool { return !ws[member] }) {
+			groups[mhString(out["tag"])] = true
+		}
+	}
+	return groups
+}
+
+var nativeYouTubeDomains = []string{"youtube.com", "googlevideo.com", "youtube-nocookie.com"}
+
+// Insert directly before the applicable route, never before earlier direct,
+// block or split rules. Keep the original matcher free of action fields.
+func nativeYouTubeReject(match sbObject) sbObject {
+	// QUIC retries can arrive without a parseable ClientHello. In that
+	// case use the DNS name and UDP port, as in Mihomo's redir-host mode.
+	guard := sbObject{"network": []string{"udp"}, "port": []int{443},
+		"domain_suffix": nativeYouTubeDomains}
+	if match != nil {
+		guard = sbObject{"type": "logical", "mode": "and", "rules": []sbObject{maps.Clone(match), guard}}
+	}
+	guard["action"] = "reject"
+	return guard
+}
+
 func singBoxConfig(conf *daeConfig.Config, dirs []string, ports sbPorts, transparent bool) (sbObject, []string, error) {
 	return coreCanonicalConfig(conf, dirs, ports, transparent, "sing-box")
 }
@@ -277,7 +320,18 @@ func coreCanonicalConfig(conf *daeConfig.Config, dirs []string, ports sbPorts, t
 		}
 		outbounds = append(outbounds, out)
 	}
+	var preferTCP map[string]bool
+	if transparent {
+		preferTCP = nativeYouTubeTCPGroups(outbounds)
+	}
 	routeRules := []sbObject{{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}}
+	useDNSMapping := false
+	guardYouTube := func(target string, match sbObject) {
+		if preferTCP[target] {
+			routeRules = append(routeRules, nativeYouTubeReject(match))
+			useDNSMapping = engine == "sing-box"
+		}
+	}
 	for _, rule := range conf.Routing.Rules {
 		params := rule.Outbound.Params
 		if len(params) == 1 && params[0].Key == "" && params[0].Val == "must" {
@@ -297,6 +351,7 @@ func coreCanonicalConfig(conf *daeConfig.Config, dirs []string, ports sbPorts, t
 			if err != nil || len(params) > 0 {
 				return nil, nil, errors.New("unsupported_rule_target")
 			}
+			guardYouTube(target, match)
 			match["action"] = "route"
 			match["outbound"] = target
 			if domainDial && target != "direct" {
@@ -317,12 +372,19 @@ func coreCanonicalConfig(conf *daeConfig.Config, dirs []string, ports sbPorts, t
 		routeRules = append(routeRules, sbObject{"action": "reject"})
 		final = "direct"
 	}
+	guardYouTube(final, nil)
 	if domainDial && final != "direct" {
 		routeRules = append(routeRules, sbObject{"action": "route", "outbound": final, "override_domain": true})
 	}
 	dns, bootstrap, err := c.dns()
 	if err != nil {
 		return nil, nil, err
+	}
+	// Without a cached DNS name an unrecognized UDP retry can fall
+	// through the explicit video route to the native IPv6 direct rule.
+	// Limit this profile-wide option to active transparent WS routes.
+	if useDNSMapping {
+		dns["reverse_mapping"] = true
 	}
 	route := sbObject{"rules": routeRules, "final": final, "auto_detect_interface": true, "default_domain_resolver": sbObject{"server": bootstrap}}
 	// sing-tun owns its output mark. Setting default_mark alongside automatic

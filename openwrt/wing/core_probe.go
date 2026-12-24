@@ -492,12 +492,32 @@ func routerProbeHTTPTimeout(ctx context.Context, dialer proxy.ContextDialer, glo
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	type attempt struct {
+		ctx    context.Context
+		cancel context.CancelFunc
+	}
+	attempts := make([]attempt, len(addresses))
+	parallel := len(attempts) > 1
+	for i := range attempts {
+		if parallel {
+			attempts[i].ctx, attempts[i].cancel = context.WithCancel(probeCtx)
+		} else {
+			attempts[i] = attempt{ctx: probeCtx, cancel: cancel}
+		}
+	}
+	var firstResponse atomic.Bool
 	started := time.Now()
 	completed := make(chan RouterCoreProbe, len(addresses))
-	for _, address := range addresses {
+	for index, address := range addresses {
 		go func() {
+			current := attempts[index]
+			defer current.cancel()
 			r := RouterCoreProbe{Message: "check_target_failed"}
+			var reuseOnly atomic.Bool
 			transport := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 1, IdleConnTimeout: time.Second, DialContext: func(ctx context.Context, network, original string) (net.Conn, error) {
+				if reuseOnly.Load() {
+					return nil, errors.New("probe connection is no longer reusable")
+				}
 				host, port, err := net.SplitHostPort(original)
 				if err == nil && host == target.Hostname() {
 					original = net.JoinHostPort(address, port)
@@ -505,7 +525,7 @@ func routerProbeHTTPTimeout(ctx context.Context, dialer proxy.ContextDialer, glo
 				return dialer.DialContext(ctx, network, original)
 			}}
 			defer transport.CloseIdleConnections()
-			request, err := http.NewRequestWithContext(probeCtx, method, target.String(), nil)
+			request, err := http.NewRequestWithContext(current.ctx, method, target.String(), nil)
 			if err == nil {
 				client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 				response, err := client.Do(request)
@@ -513,15 +533,24 @@ func routerProbeHTTPTimeout(ctx context.Context, dialer proxy.ContextDialer, glo
 					r.Message = routerCoreProbeFailure(err)
 				} else {
 					cold := time.Since(started)
-					_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4097))
-					_ = response.Body.Close()
-					if routerCheckHTTPStatus(target, response.StatusCode) {
+					// Select the first valid response before draining its body or
+					// timing reuse. Only that attempt makes a second request.
+					if routerCheckHTTPStatus(target, response.StatusCode) && (!parallel || firstResponse.CompareAndSwap(false, true)) {
+						for i, other := range attempts {
+							if index != i {
+								other.cancel()
+							}
+						}
 						r.Alive, r.Message = true, ""
 						r.Latency = int32(cold.Milliseconds())
+						r.Tested = started.Add(cold)
+						_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4097))
+						_ = response.Body.Close()
 						// Report a second number only when net/http proves reuse.
-						// Failed/closed warm connections never invalidate a successful cold test.
 						if !response.Close {
-							warmCtx, stop := context.WithTimeout(probeCtx, time.Second)
+							// A discarded idle connection must not start a new proxy handshake.
+							reuseOnly.Store(true)
+							warmCtx, stop := context.WithTimeout(current.ctx, time.Second)
 							var reused atomic.Bool
 							warmCtx = httptrace.WithClientTrace(warmCtx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
 							warm, _ := http.NewRequestWithContext(warmCtx, method, target.String(), nil)
@@ -535,26 +564,29 @@ func routerProbeHTTPTimeout(ctx context.Context, dialer proxy.ContextDialer, glo
 							}
 							stop()
 						}
+					} else {
+						_ = response.Body.Close()
 					}
 				}
 			}
-			r.Tested = time.Now()
+			if !r.Alive {
+				r.Tested = time.Now()
+			}
 			completed <- r
 		}()
 	}
 	hasFailure := false
 	for range addresses {
 		r := <-completed
-		if !result.Alive && r.Alive {
+		if r.Alive {
 			result = r
-			cancel()
 		} else if !result.Alive && (!hasFailure || routerProbeFailurePriority(r.Message) > routerProbeFailurePriority(result.Message)) {
 			result = r
 			hasFailure = true
 		}
 	}
 	if ctx.Err() != nil {
-		result.Alive, result.Message = false, routerCoreProbeFailure(ctx.Err())
+		result.Alive, result.Message, result.SteadyMs = false, routerCoreProbeFailure(ctx.Err()), nil
 	}
 	return result
 }

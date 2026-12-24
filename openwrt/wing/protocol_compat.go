@@ -269,6 +269,10 @@ func routerProtocolOptions(link string, next netproxy.Dialer, hopInterval time.D
 			return "", nil, fmt.Errorf("node_requires_mihomo")
 		}
 	}
+	// Only the physical first hop may retry. Never race a proxy handshake.
+	if base, ok := next.(*defaultNetworkDialer); ok && routerWSTCPEnabled(link) {
+		next = &routerWSTCPDialer{defaultNetworkDialer: base}
+	}
 	if scheme != "anytls" && scheme != "hysteria2" && scheme != "hy2" {
 		return link, next, nil
 	}

@@ -42,7 +42,7 @@ SOURCES = (
     "dae-core/component/outbound/dialer/connectivity_check.go",
     "dae-core/component/outbound/dialer/register.go",
     "dae-core/component/interface_manager.go",
-    "dae-core/control/dial.go", "dae-core/control/dns_control.go",
+    "dae-core/control/dial.go", "dae-core/control/udp.go", "dae-core/control/dns_control.go",
     "dae-core/control/kern/tproxy.c",
     "dae-core/control/dns_control_cache_cleanup_test.go",
     "dae-core/control/dns.go", "dae-core/control/dns_lifecycle_test.go",
@@ -75,6 +75,21 @@ class BackendPrepareTests(unittest.TestCase):
         self.assertNotIn("\t\tcontrol.GetDaeNetns().With(func() error {", lifecycle)
         for target, source in (("router_dae_serve.go", "dae_serve.go"), ("router_dae_serve_test.go", "dae_serve_test.go")):
             self.assertEqual((self.root / "dae" / target).read_bytes(), (ROOT / "openwrt/wing" / source).read_bytes())
+
+    def test_router_optimizations_are_in_the_prepared_runtime(self):
+        PREPARE.prepare(self.root)
+        udp = (self.root / "dae-core/control/udp.go").read_text(encoding="utf-8")
+        self.assertIn("routerPreferYouTubeTCP(isQuicInitial", udp)
+        self.assertIn("err == errRouterPreferYouTubeTCP ||", udp)
+        for target, source in (
+            ("dae-core/control/router_youtube_tcp.go", "youtube_tcp.go"),
+            ("dae-core/component/outbound/dialer/router_ws_tcp.go", "ws_tcp.go"),
+            ("dae-core/component/outbound/dialer/router_ws_ready.go", "ws_ready.go"),
+            ("dae/router_core_video_dns.go", "core_video_dns.go"),
+            ("graphql/service/node/router_service_cache.go", "node_service_cache.go"),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual((self.root / target).read_bytes(), (ROOT / "openwrt/wing" / source).read_bytes())
 
     def test_runtime_patch_is_reproducible_and_idempotent(self):
         PREPARE.prepare(self.root)
@@ -195,7 +210,7 @@ class BackendPrepareTests(unittest.TestCase):
 
     def test_unknown_connection_source_is_preserved(self):
         PREPARE.prepare(self.root)
-        for relative in ("dae-core/control/dial.go", "dae-core/control/dns_control.go", "dae-core/control/router_connection.go"):
+        for relative in ("dae-core/control/dial.go", "dae-core/control/udp.go", "dae-core/control/dns_control.go", "dae-core/control/router_connection.go"):
             with self.subTest(source=relative):
                 path = self.root / relative
                 original = path.read_bytes()

@@ -800,7 +800,7 @@
     min-width: 44px;
     width: 44px;
   }
-  .subscription-node-test [data-latency-source] > span:not([aria-hidden]):not(.truncate) {
+  .subscription-node-test [data-latency-source-label] {
     display: none;
   }
   .connection-card {

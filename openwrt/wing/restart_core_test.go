@@ -91,6 +91,26 @@ func TestRouterDNSSnapshotKeepsOnlyFreshAddresses(t *testing.T) {
 	require.Empty(t, plane.SnapshotRestartDNS(10, now.Add(2*time.Minute)))
 }
 
+func TestRouterVideoDNSVisit(t *testing.T) {
+	c, err := NewDnsController(nil, &DnsControllerOption{Log: logrus.New()})
+	require.NoError(t, err)
+	defer c.Close()
+	now := time.Now()
+	addr := &DnsCache{Answer: []dnsmessage.RR{&dnsmessage.AAAA{AAAA: net.ParseIP("2607:f8b0:4004:13::3")}}, Deadline: now.Add(time.Minute), OriginalDeadline: now.Add(time.Hour)}
+	for _, key := range []string{"rr1.googlevideo.com.28|upstream@test", "other.com.28", "rr2.googlevideo.com.28|asis@client", "rr3.googlevideo.com.1", "rr4.googlevideo.com.28|reject"} {
+		c.dnsCache.Store(key, addr)
+	}
+	plane := &ControlPlane{ctx: context.Background(), controlPlaneDNSRuntime: controlPlaneDNSRuntime{dnsController: c}}
+	var seen []string
+	visit := func(name string, expiry time.Time) {
+		seen = append(seen, name)
+		require.Equal(t, addr.Deadline, expiry)
+	}
+	plane.RouterVisitVideoAAAA(now, visit)
+	plane.RouterVisitVideoAAAA(now.Add(2*time.Minute), visit)
+	require.Equal(t, []string{"rr1.googlevideo.com."}, seen)
+}
+
 func TestRouterDNSDiagnosticRedactsLinks(t *testing.T) {
 	require.Equal(t, "[redacted]", routerDiagnosticLabel("vless://secret@example.com"))
 	require.Len(t, []rune(routerDiagnosticLabel(string(make([]rune, 120)))), 80)

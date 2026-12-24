@@ -267,6 +267,98 @@ func routerTestDNSController(t *testing.T, forward func(context.Context, *dns.Up
 	return ctrl
 }
 
+func TestRouterConnectionDNSWSSelection(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	d, err := dialer.NewFromLink(&dialer.GlobalOption{Log: log, CheckInterval: time.Minute}, dialer.InstanceOption{DisableCheck: true}, "test:vless://513204e8-581b-42fa-b768-a34037566c4d@example.org:443?type=ws&security=tls&alpn=http%2F1.1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	group := &ob.DialerGroup{Dialers: []*dialer.Dialer{d}}
+	up := &dns.Upstream{Scheme: dns.UpstreamScheme_TCP_UDP}
+	u := dialArgument{l4proto: consts.L4ProtoStr_UDP, ipversion: consts.IpVersionStr_4, bestDialer: d, bestOutbound: group, bestTarget: netip.MustParseAddrPort("192.0.2.1:53"), mark: 0x100}
+	b := u
+	b.l4proto = consts.L4ProtoStr_TCP
+	first := &dnsDialerCandidate{dialArg: &u}
+	second := &dnsDialerCandidate{dialArg: &b, latency: 60 * time.Millisecond}
+	got := routerPickDNSCandidate(up, first, second)
+	if !routerCheckDNSStream(up, first) || !got.dialArg.routerUDPBackup || got.dialArg.l4proto != consts.L4ProtoStr_TCP || got.latency != first.latency || b.routerUDPBackup {
+		t.Fatal("expected a scoped pipeline without mutating candidates")
+	}
+	for _, mutate := range []func(*dialArgument){
+		func(a *dialArgument) { a.bestTarget = netip.MustParseAddrPort("192.0.2.2:53") },
+		func(a *dialArgument) { a.mark++ }, func(a *dialArgument) { a.bestDialer = nil },
+		func(a *dialArgument) { a.bestOutbound = &ob.DialerGroup{} }, func(a *dialArgument) { a.ipversion = consts.IpVersionStr_6 },
+		func(a *dialArgument) { a.mptcp = true },
+	} {
+		copyArg := b
+		mutate(&copyArg)
+		if routerPickDNSCandidate(up, first, &dnsDialerCandidate{dialArg: &copyArg}) != first {
+			t.Fatal("crossed route boundary")
+		}
+	}
+	if routerPickDNSCandidate(&dns.Upstream{Scheme: dns.UpstreamScheme_UDP}, first, second) != first {
+		t.Fatal("changed UDP only")
+	}
+	second.latency = time.Second
+	if routerPickDNSCandidate(up, first, second) != first {
+		t.Fatal("overrode slow TCP penalty")
+	}
+	group.Dialers = append(group.Dialers, d)
+	if routerCheckDNSStream(up, first) {
+		t.Fatal("changed multi-node group")
+	}
+}
+
+func TestRouterConnectionDNSWSRecovery(t *testing.T) {
+	for _, test := range []string{"ok", "timeout", "cancel", "pure", "both-fail"} {
+		t.Run(test, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			var tcp, udp int
+			ctrl := routerTestDNSController(t, func(attempt context.Context, _ *dns.Upstream, a dialArgument) (*dnsmessage.Msg, error) {
+				if a.mark != 0x100 {
+					t.Fatal("mark changed")
+				}
+				if a.l4proto == consts.L4ProtoStr_TCP {
+					tcp++
+					switch test {
+					case "cancel":
+						cancel()
+						return nil, ctx.Err()
+					case "timeout":
+						<-attempt.Done()
+						return nil, attempt.Err()
+					case "pure", "both-fail":
+						return nil, io.ErrUnexpectedEOF
+					}
+				} else {
+					udp++
+					if a.routerUDPBackup {
+						t.Fatal("recursive backup")
+					}
+					if test == "both-fail" {
+						return nil, io.ErrUnexpectedEOF
+					}
+				}
+				return &dnsmessage.Msg{}, nil
+			})
+			up := &dns.Upstream{Scheme: dns.UpstreamScheme_TCP_UDP}
+			if test == "pure" {
+				up.Scheme = dns.UpstreamScheme_TCP
+			}
+			a := dialArgument{l4proto: consts.L4ProtoStr_TCP, mark: 0x100, routerUDPBackup: true}
+			_, used, err := ctrl.forwardWithFallback(ctx, &udpRequest{}, up, &a, nil)
+			wantUDP := test == "timeout" || test == "both-fail"
+			wantOK := test == "timeout" || test == "ok"
+			if tcp != 1 || (udp == 1) != wantUDP || udp > 1 || (err == nil) != wantOK || a.l4proto != consts.L4ProtoStr_TCP || (used.l4proto == consts.L4ProtoStr_UDP) != wantUDP {
+				t.Fatalf("attempts tcp=%d udp=%d used=%v err=%v", tcp, udp, used.l4proto, err)
+			}
+		})
+	}
+}
+
 func TestRouterConnectionDNSBlackholeReservesTCP(t *testing.T) {
 	var tcp atomic.Int32
 	ctrl := routerTestDNSController(t, func(ctx context.Context, _ *dns.Upstream, arg dialArgument) (*dnsmessage.Msg, error) {
@@ -376,6 +468,135 @@ func TestRouterConnectionDNSLoopbackBlackhole(t *testing.T) {
 		t.Fatalf("DNS fallback too late: %v", elapsed)
 	}
 	t.Logf("silent UDP -> real TCP DNS answer in %v", time.Since(start))
+}
+
+func TestRouterConnectionDNSDelayedBackup(t *testing.T) {
+	previous := routerDNSOverlapSlot
+	routerDNSOverlapSlot = make(chan struct{}, 1)
+	defer func() { routerDNSOverlapSlot = previous }()
+	q := new(dnsmessage.Msg)
+	q.SetQuestion("ws-test.invalid.", dnsmessage.TypeAAAA)
+	data, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var primary, backup atomic.Int32
+	ctrl := routerTestDNSController(t, func(ctx context.Context, _ *dns.Upstream, a dialArgument) (*dnsmessage.Msg, error) {
+		if a.mark != 32 || a.bestTarget.Port() != 53 || a.ipversion != consts.IpVersionStr_6 {
+			return nil, errors.New("unexpected DNS path")
+		}
+		if a.l4proto == consts.L4ProtoStr_TCP {
+			primary.Add(1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		backup.Add(1)
+		return new(dnsmessage.Msg).SetReply(q), nil
+	})
+	up := &dns.Upstream{Scheme: dns.UpstreamScheme_TCP_UDP}
+	arg := &dialArgument{l4proto: consts.L4ProtoStr_TCP, routerUDPBackup: true, mark: 32, bestTarget: netip.MustParseAddrPort("[2001:db8::1]:53"), ipversion: consts.IpVersionStr_6}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	reply, used, err := ctrl.forwardWithFallback(ctx, &udpRequest{}, up, arg, data)
+	elapsed := time.Since(started)
+	if err != nil || reply == nil || used.l4proto != consts.L4ProtoStr_UDP || primary.Load() != 1 || backup.Load() != 1 || elapsed < time.Second || elapsed > 2*time.Second {
+		t.Fatalf("slow WS DNS recovery %v tcp %v udp %v, %v", elapsed, primary.Load(), backup.Load(), err)
+	}
+	t.Logf("delayed fallback answered after %v", elapsed)
+	if routerDNSCanOverlap(ctx, up, arg, data) {
+		t.Fatal("missing cooldown after slow WS query")
+	}
+}
+
+func TestRouterConnectionDNSOverlapGuards(t *testing.T) {
+	up := &dns.Upstream{Scheme: dns.UpstreamScheme_TCP_UDP}
+	arg := &dialArgument{l4proto: consts.L4ProtoStr_TCP, routerUDPBackup: true}
+	q := new(dnsmessage.Msg)
+	q.SetQuestion("test.invalid.", dnsmessage.TypeHTTPS)
+	q.SetEdns0(1232, false)
+	wire, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if !routerDNSCanOverlap(t.Context(), up, arg, wire) || routerDNSCanOverlap(short, up, arg, wire) ||
+		routerDNSCanOverlap(t.Context(), &dns.Upstream{Scheme: dns.UpstreamScheme_TCP}, arg, wire) ||
+		routerDNSCanOverlap(t.Context(), up, &dialArgument{l4proto: consts.L4ProtoStr_TCP}, wire) {
+		t.Fatal("only WS paths with a hybrid upstream and sufficient budget may overlap")
+	}
+	for _, kind := range []string{"response", "update", "transfer", "signed"} {
+		msg := q.Copy()
+		switch kind {
+		case "response":
+			msg.Response = true
+		case "update":
+			msg.Opcode = dnsmessage.OpcodeUpdate
+		case "transfer":
+			msg.Question[0].Qtype = dnsmessage.TypeAXFR
+		case "signed":
+			msg.SetTsig("key.invalid.", dnsmessage.HmacSHA256, 300, 1)
+		}
+		b, err := msg.Pack()
+		if err != nil || routerDNSCanOverlap(t.Context(), up, arg, b) {
+			t.Fatalf("unexpected overlap for %s: %v", kind, err)
+		}
+	}
+	for _, kind := range []string{"fast", "backup-fails", "backup-servfail", "primary-wins", "cancel", "both-silent"} {
+		t.Run(kind, func(t *testing.T) {
+			started := make(chan struct{})
+			ctx, stop := context.WithTimeout(t.Context(), 400*time.Millisecond)
+			defer stop()
+			var count atomic.Int32
+			ctrl := routerTestDNSController(t, func(attempt context.Context, _ *dns.Upstream, a dialArgument) (*dnsmessage.Msg, error) {
+				if a.l4proto == consts.L4ProtoStr_TCP {
+					if kind != "fast" {
+						select {
+						case <-started:
+						case <-attempt.Done():
+							return nil, attempt.Err()
+						}
+						if kind == "cancel" || kind == "both-silent" {
+							<-attempt.Done()
+							return nil, attempt.Err()
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					return new(dnsmessage.Msg).SetReply(q), nil
+				}
+				count.Add(1)
+				close(started)
+				switch kind {
+				case "backup-fails":
+					return nil, io.ErrUnexpectedEOF
+				case "backup-servfail":
+					return new(dnsmessage.Msg).SetRcode(q, dnsmessage.RcodeServerFailure), nil
+				case "cancel":
+					stop()
+				}
+				<-attempt.Done()
+				return nil, attempt.Err()
+			})
+			slot := make(chan struct{}, 1)
+			slot <- struct{}{}
+			reply, used, err := ctrl.routerDNSOverlap(ctx, up, arg, wire, 20*time.Millisecond, slot)
+			if kind == "fast" {
+				if count.Load() != 0 || len(slot) != 0 {
+					t.Fatal("fast DNS took a backup or retained its slot")
+				}
+			} else if count.Load() != 1 || len(slot) != 1 {
+				t.Fatal("missing backup limit or cooldown")
+			}
+			if kind == "cancel" || kind == "both-silent" {
+				if ctx.Err() == nil || !errors.Is(err, ctx.Err()) || reply != nil {
+					t.Fatalf("lost cancellation: %v", err)
+				}
+			} else if err != nil || reply == nil || reply.Rcode != dnsmessage.RcodeSuccess || used != arg {
+				t.Fatalf("lost healthy primary: %v", err)
+			}
+		})
+	}
 }
 
 func TestRouterConnectionDNSPureUDPBudgetUnchanged(t *testing.T) {

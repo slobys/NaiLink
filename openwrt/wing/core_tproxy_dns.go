@@ -17,6 +17,7 @@ import (
 // replying, escaping REDIRECT's reverse NAT and exposing its private port.
 // The upstream stays loopback-only and still owns every DNS policy decision.
 type routerTPDNSBridge struct {
+	video   videoDNSNames
 	ctx     context.Context
 	cancel  context.CancelFunc
 	servers []*dnsmessage.Server
@@ -64,6 +65,9 @@ func serveRouterTPDNSBridge(tcp net.Listener, udp net.PacketConn, upstreamPort i
 		defer stop()
 		if answer, err := routerTPDNSExchange(attempt, network, net.JoinHostPort("127.0.0.1", fmt.Sprint(upstreamPort)), q, 750*time.Millisecond); err == nil {
 			reply = answer
+			if q.Question[0].Qtype == dnsmessage.TypeAAAA {
+				b.video.observe(q, answer, time.Now())
+			}
 		}
 		_ = w.WriteMsg(reply)
 	})

@@ -6,6 +6,7 @@ import {
   formatLatencyDescription,
   formatLatencyLabel,
   hasMeasuredLatency,
+  hasReusedLatency,
   latencyResultFields,
   latencyTone,
 } from './latency'
@@ -43,6 +44,15 @@ describe('latency colors', () => {
     expect(formatLatencyDescription(undefined, translate)).toBeUndefined()
     expect(formatLatencyLabel({ ...measured(180), source: 'manual' }, translate)).toBe('180 ms')
     expect(formatLatencyLabel({ ...measured(30), source: 'automatic' }, translate)).toBe('30 ms')
+  })
+  it('accepts only valid reuse measurements from a successful manual test', () => {
+    const record = { ...measured(180), source: 'manual' as const }
+    expect(hasReusedLatency({ ...record, steadyMs: 0 })).toBe(true)
+    for (const steadyMs of [undefined, null, -1, NaN, Infinity]) {
+      expect(hasReusedLatency({ ...record, steadyMs })).toBe(false)
+    }
+    expect(hasReusedLatency({ ...record, alive: false, steadyMs: 25 })).toBe(false)
+    expect(hasReusedLatency({ ...record, source: 'automatic', steadyMs: 25 })).toBe(false)
   })
   it('only renders known failure categories and never echoes arbitrary backend text', () => {
     const translate = ((key: string) => key) as TFunction

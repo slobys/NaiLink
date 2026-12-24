@@ -32,6 +32,52 @@ type coreFakeSession struct {
 	stopped           bool
 }
 
+func TestRouterCoreFailedStateAfterReboot(t *testing.T) {
+	for _, scenario := range []string{"sing-box", "mihomo", "not-ready", "api-only", "rollback-history"} {
+		t.Run(scenario, func(t *testing.T) {
+			conf, dirs := coreFixtureConfig(t)
+			state := routercore.State{Current: "mihomo", Previous: "sing-box", Mode: "tproxy", PreviousMode: "tun", Phase: "failed", Code: "core_cleanup_failed", Running: true}
+			if scenario == "sing-box" {
+				state.Current, state.Previous = state.Previous, state.Current
+			}
+			if scenario == "rollback-history" {
+				state.Phase, state.Code = "rolled_back", "core_startup_rolled_back"
+			}
+			if err := routercore.SaveState(dirs[0], state); err != nil {
+				t.Fatal(err)
+			}
+			m := &routerCoreManager{root: dirs[0], conf: conf, state: state, dry: scenario == "api-only"}
+			live := 0
+			m.factory = func(context.Context, string, *daeConfig.Config) (routerCoreSession, error) {
+				live++
+				s := &coreFakeSession{live: &live, done: make(chan error)}
+				if scenario == "not-ready" {
+					s.readyErr = errors.New("core_not_ready")
+				}
+				return s, nil
+			}
+			_, result, err := m.startInitial(state, conf)
+			saved, readErr := routercore.ReadState(dirs[0])
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if scenario == "not-ready" {
+				if err == nil || live != 0 || saved != state {
+					t.Fatalf("failed startup lost prior failure: %+v %v", saved, err)
+				}
+				return
+			}
+			want := state
+			if scenario == "mihomo" || scenario == "sing-box" {
+				want.Phase, want.Code = "stable", "core_restarted"
+			}
+			if err != nil || live != 1 || result != want || saved != want || m.state != want {
+				t.Fatalf("reboot state: %+v saved: %+v want: %+v err: %v", result, saved, want, err)
+			}
+		})
+	}
+}
+
 func TestRouterCoreStartupBudgetIncludesNativePreparation(t *testing.T) {
 	for _, core := range []string{"dae", "sing-box", "mihomo"} {
 		t.Run(core, func(t *testing.T) {

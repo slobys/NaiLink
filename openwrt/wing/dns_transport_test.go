@@ -127,6 +127,65 @@ func TestRouterDNSPoolLateDialAfterClose(t *testing.T) {
 	p.close()
 }
 
+func TestRouterDNSPoolDelayedSpare(t *testing.T) {
+	for _, mode := range []string{"burst", "alone", "busy", "both-fail", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			late, peer := net.Pipe()
+			defer peer.Close()
+			defer late.Close()
+			var calls atomic.Int32
+			started := make(chan struct{})
+			p := newConnPool(4, func(ctx context.Context) (netproxy.Conn, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+					select {
+					case <-ctx.Done():
+						return late, nil
+					case <-time.After(70 * time.Millisecond):
+						return nil, io.ErrUnexpectedEOF
+					}
+				}
+				if mode == "both-fail" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				client, other := net.Pipe()
+				_ = other.Close()
+				return client, nil
+			})
+			defer p.close()
+			p.routerWSWaiters = new(atomic.Int32)
+			p.routerWSWaiters.Store(3)
+			spare := make(chan struct{}, 1)
+			if mode == "busy" {
+				spare <- struct{}{}
+			}
+			if mode == "alone" {
+				p.routerWSWaiters.Store(1)
+			}
+			if mode == "cancel" {
+				go func() { <-started; cancel() }()
+			}
+			conn, err := p.routerDialDelayed(ctx, 15*time.Millisecond, spare)
+			if conn != nil {
+				defer conn.Close()
+			}
+			if mode == "burst" {
+				if err != nil || conn == nil || calls.Load() != 2 {
+					t.Fatal("queued DNS blocked on first dial", err)
+				}
+				_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err = peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatal("late tunnel leaked", err)
+				}
+			} else if err == nil || conn != nil || calls.Load() != map[bool]int32{true: 2, false: 1}[mode == "both-fail"] {
+				t.Fatal("incorrect spare count or ignored failure", mode, calls.Load(), err)
+			}
+		})
+	}
+}
+
 func TestRouterDNSPoolColdStartCoalescesDials(t *testing.T) {
 	var calls atomic.Int32
 	var peers []net.Conn

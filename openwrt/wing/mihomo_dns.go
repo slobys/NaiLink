@@ -28,6 +28,7 @@ type mhDNSRule struct {
 	target, action string
 }
 type mhDNSBridge struct {
+	video                           videoDNSNames
 	nodePolicies                    routercore.NodeDNS
 	nodeBootstrapAddress            string
 	log                             *logrus.Logger
@@ -347,6 +348,9 @@ func startMihomoDNSWithPolicies(profile sbObject, ports sbPorts, policies router
 			}
 			if e == nil {
 				reply = answer
+				if !bootstrap && q.Question[0].Qtype == dnsmessage.TypeAAAA {
+					b.video.observe(q, answer, time.Now())
+				}
 			} else if !errors.Is(e, context.Canceled) {
 				code := routerCoreProbeFailure(e)
 				switch e.Error() {

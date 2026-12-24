@@ -20,6 +20,7 @@ import (
 type testJobResult struct {
 	ID      graphql.ID `json:"id"`
 	Latency *int32     `json:"latencyMs"`
+	Steady  *int32     `json:"steadyMs,omitempty"`
 	Alive   bool       `json:"alive"`
 	Tested  time.Time  `json:"testedAt"`
 	Message *string    `json:"message"`
@@ -87,7 +88,18 @@ func (j *latencyJob) record(ctx context.Context, r *LatencyResolver) {
 	if j.status.Profile != "" {
 		source = "service"
 	}
-	j.results = append(j.results, testJobResult{common.EncodeCursor(r.NodeID), r.LatencyMsV, r.AliveVal, r.TestedAtV, r.MessageV, source})
+	j.results = append(j.results, makeTestJobResult(r, source))
+}
+
+func makeTestJobResult(r *LatencyResolver, source string) testJobResult {
+	result := testJobResult{
+		ID: common.EncodeCursor(r.NodeID), Latency: r.LatencyMsV,
+		Alive: r.AliveVal, Tested: r.TestedAtV, Message: r.MessageV, Source: source,
+	}
+	if source == "manual" && r.AliveVal {
+		result.Steady = r.SteadyMsV
+	}
+	return result
 }
 
 func StartLatencyJob(ctx context.Context, ids []graphql.ID, operation string) (string, error) {

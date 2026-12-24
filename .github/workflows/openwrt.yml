@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: 'Package version (X.Y.Z), must match source'
-        default: '0.6.95'
+        default: '0.6.96'
         required: true
       publish:
         description: 'After all checks, upload to a release draft (main only)'
@@ -83,6 +83,7 @@ jobs:
       - name: Isolated daemon lifecycle and core regressions (no kernel changes)
         run: |
           python3 openwrt/prepare-wing.py wing
+          python3 tests/openwrt/vless_timer.py wing
           cd wing
           go generate ./graphql/service/config/global
           go test -race -count=1 -tags dae_stub_ebpf ./dae -run '^TestRouter(Dae|Core|RetiredDae|ReloadReleases|Readiness)'

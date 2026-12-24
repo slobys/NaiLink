@@ -187,12 +187,16 @@ func routerConnectivityProbe(ctx context.Context, address string) routerConnecti
 	return routerCheckConnectivityHTTP(ctx, client, address)
 }
 func routerCheckConnectivityHTTP(ctx context.Context, client *http.Client, address string) routerConnectivitySample {
+	return routerCheckConnectivityRequest(ctx, client, address, http.MethodHead)
+}
+
+func routerCheckConnectivityRequest(ctx context.Context, client *http.Client, address, method string) routerConnectivitySample {
 	// A public target may redirect. Report that response instead of following
 	// an arbitrary URL, and do not change a shared client's redirect policy.
 	copyClient := *client
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	result := routerConnectivitySample{At: time.Now().UnixMilli(), Status: "error"}
-	request, err := http.NewRequestWithContext(ctx, http.MethodHead, address, nil)
+	request, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		result.Code = "connection_failed"
 		return result

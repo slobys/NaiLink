@@ -50,8 +50,18 @@ interface WebsiteDiagnosis {
   group?: string
   node?: string
   httpStatus?: number
-  ms?: Partial<Record<'dns' | 'nativeDns' | 'connect' | 'tls' | 'ttfb', number>>
+  ms?: Partial<Record<'dns' | 'nativeDns' | 'connect' | 'tls' | 'responseWait' | 'ttfb' | 'reuse', number>>
 }
+
+const diagnosisTargets = {
+  chatgpt: 'ChatGPT',
+  gemini: 'Gemini',
+  google: 'Google',
+  youtube: 'YouTube',
+  github: 'GitHub',
+} as const
+
+type DiagnosisTarget = keyof typeof diagnosisTargets
 
 const diagnosisErrors: Record<string, string> = {
   busy: '已有网页诊断在进行，请稍后重试。',
@@ -68,7 +78,7 @@ function WebsiteDiagnosisDialog({ enabled }: { enabled: boolean }) {
   const [open, setOpen] = useState(false)
   const diagnose = useMutation({
     retry: false,
-    mutationFn: async (target: 'chatgpt' | 'gemini') => {
+    mutationFn: async (target: DiagnosisTarget) => {
       const data = await gql.request<{ diagnoseWebsite: string }, { target: string }>(
         'mutation DiagnoseWebsite($target: String!) { diagnoseWebsite(target: $target) }',
         { target },
@@ -77,12 +87,14 @@ function WebsiteDiagnosisDialog({ enabled }: { enabled: boolean }) {
     },
   })
   const result = diagnose.data
+  const paired = diagnose.variables === 'google' || diagnose.variables === 'youtube'
   const native = result?.core === 'sing-box' || result?.core === 'mihomo'
   const stages = [
     [native ? 'nativeDns' : 'dns', native ? 'DNS（独立查询）' : 'DNS 解析'],
     ['connect', native ? '建立连接（含内核解析）' : '建立连接'],
-    ['tls', 'TLS 握手'],
-    ['ttfb', '首字节（从发起请求算起）'],
+    ['tls', '目标 TLS 握手'],
+    ['responseWait', '请求发出后等首字节'],
+    ['ttfb', '首连至首字节（总计）'],
   ] as const
   const rows = result
     ? [
@@ -93,6 +105,9 @@ function WebsiteDiagnosisDialog({ enabled }: { enabled: boolean }) {
           const ms = result.ms?.[key]
           return [name, typeof ms === 'number' ? `${ms} ms` : undefined]
         }),
+        ...(paired && result.httpStatus === 204
+          ? [['复用连接（第二次请求）', typeof result.ms?.reuse === 'number' ? `${result.ms.reuse} ms` : '未能确认复用']]
+          : []),
       ]
     : []
   return (
@@ -101,28 +116,25 @@ function WebsiteDiagnosisDialog({ enabled }: { enabled: boolean }) {
         网页诊断
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>网页诊断</DialogTitle>
             <DialogDescription>
               从路由器按当前生效的分流发起请求。终端专属规则和登录后的对话表现可能不同。
+              Google 和 YouTube 会间隔 100 毫秒请求两次，分别测量首连和复用。
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              disabled={!enabled || diagnose.isPending}
-              onClick={() => diagnose.mutate('chatgpt')}
-            >
-              测试 ChatGPT
-            </Button>
-            <Button
-              variant="outline"
-              disabled={!enabled || diagnose.isPending}
-              onClick={() => diagnose.mutate('gemini')}
-            >
-              测试 Gemini
-            </Button>
+            {(Object.keys(diagnosisTargets) as DiagnosisTarget[]).map((target) => (
+              <Button
+                key={target}
+                variant="outline"
+                disabled={!enabled || diagnose.isPending}
+                onClick={() => diagnose.mutate(target)}
+              >
+                测试 {diagnosisTargets[target]}
+              </Button>
+            ))}
           </div>
           {!enabled && (
             <p role="status" className="text-sm text-muted-foreground">
@@ -142,7 +154,7 @@ function WebsiteDiagnosisDialog({ enabled }: { enabled: boolean }) {
           {result && (
             <>
               <p role="status" className="text-sm">
-                {diagnose.variables === 'chatgpt' ? 'ChatGPT' : 'Gemini'}
+                {diagnose.variables && diagnosisTargets[diagnose.variables]}
                 {' · '}
                 {result.httpStatus ? `HTTP ${result.httpStatus}` : (diagnosisErrors[result.code ?? ''] ?? '诊断未完成')}
               </p>
