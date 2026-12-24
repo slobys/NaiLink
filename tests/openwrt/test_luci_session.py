@@ -1,4 +1,5 @@
 """Validate the gateway against real OpenWrt ubusd/rpcd sessions in a chroot."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,12 +25,18 @@ class LuCISessionTests(unittest.TestCase):
             # Replace the shell fixture with the firmware's actual ubus client.
             (case.root / "bin/ubus").unlink()
             shutil.copy2(case.base / "bin/ubus", case.root / "bin/ubus", follow_symlinks=True)
-            case.write("/usr/libexec/daed/luci-proxy", Path(binary).read_bytes(), True)
+            payload = Path(binary).read_bytes()
+            case.write("/usr/libexec/daed/luci-proxy.bin", payload)
+            case.write("/usr/share/daed-router/luci-proxy.sha256", hashlib.sha256(payload).hexdigest())
             case.write("/usr/share/rpcd/acl.d/luci-app-daed-router.json", (test_router.OPENWRT / "files/acl.json").read_bytes())
             # rpcd and the native TLS/crypto libraries require real devices.
             (case.root / "dev/null").unlink()
             for name, minor in (("null", 3), ("urandom", 9)):
                 os.mknod(case.root / "dev" / name, stat.S_IFCHR | 0o666, os.makedev(1, minor))
+            result = case.run_router("/bin/sh", "/fixtures/repair-gateway")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((case.root / "www/cgi-bin/daed-router").read_bytes(),
+                             (test_router.OPENWRT / "files/luci-cgi").read_bytes())
             password_hash = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "daedtest", "fixture-password"], text=True).strip()
             case.write("/etc/config/rpcd", "config rpcd\n option socket '/var/run/ubus/ubus.sock'\nconfig login\n option username 'fixture-admin'\n option password '" + password_hash + "'\n list read '*'\n list write '*'\nconfig login\n option username 'fixture-reader'\n option password '" + password_hash + "'\n list read 'luci-app-daed-router'\n")
             (case.root / "var/run/ubus").mkdir(parents=True, exist_ok=True)
@@ -53,7 +60,7 @@ class LuCISessionTests(unittest.TestCase):
                 body = json.dumps({"session": session})
                 environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "REQUEST_METHOD": "POST", "SCRIPT_NAME": "/cgi-bin/daed-router", "PATH_INFO": "/session", "REQUEST_URI": "/cgi-bin/daed-router/session", "SERVER_PROTOCOL": "HTTP/1.1", "GATEWAY_INTERFACE": "CGI/1.1", "SERVER_NAME": "router.test", "SERVER_PORT": "443", "HTTP_HOST": "router.test", "HTTPS": "on", "HTTP_ORIGIN": "https://router.test", "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(body))}
                 environment.update(overrides or {})
-                return subprocess.run(["chroot", str(case.root), "/usr/libexec/daed/luci-proxy"], input=body, text=True, capture_output=True, env=environment, timeout=10).stdout
+                return subprocess.run(["chroot", str(case.root), "/www/cgi-bin/daed-router"], input=body, text=True, capture_output=True, env=environment, timeout=10).stdout
 
             admin = ubus("login", {"username": "fixture-admin", "password": "fixture-password"})["ubus_rpc_session"]
             self.assertIn("Status: 204", bootstrap(admin))

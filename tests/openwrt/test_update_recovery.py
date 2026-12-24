@@ -48,16 +48,34 @@ case "$*" in
  *)
   /fixtures/install
   echo 0.2.0-1 > /usr/share/daed-router/version
-  echo 'new process DB' > /etc/daed/wing.db
-  echo 'new process WAL' > /etc/daed/wing.db-wal
+  if [ "$mode" != gateway_missing ]; then
+    echo 'new process DB' > /etc/daed/wing.db
+    echo 'new process WAL' > /etc/daed/wing.db-wal
+  fi
+  case "$mode" in
+    gateway_failed) echo damaged > /usr/libexec/daed/luci-proxy.bin ;;
+    gateway_missing) rm -f /www/cgi-bin/daed-router /usr/libexec/daed/luci-proxy ;;
+  esac
   if [ -f /tmp/change-rules ]; then echo 'changed rules' > /etc/daed/geodata/current/geoip.dat; fi
   case "$mode" in package_failed|rollback_failed) exit 23;; http_failed) touch /tmp/http-fail;; esac ;;
 esac''')
         case.script('/bin/sleep', ':')
         return case, before
 
+    def test_online_upgrade_repairs_gateway_before_restarting(self):
+        for fmt in ("ipk", "apk"):
+            case, before = self.make_router("gateway_missing", fmt)
+            result = case.install("--install", "--update-only")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("已修复网页网关", result.stderr)
+            self.assertTrue((case.root / "tmp/daemon-running").exists())
+            self.assertEqual((case.root / "etc/config/daed").read_bytes(), before)
+            self.assertEqual((case.root / "etc/daed/wing.db").read_text(), "original nodes/config/groups")
+            self.assertEqual((case.root / "etc/daed/wing.db-wal").read_text(), "original WAL")
+            self.assertFalse((case.root / "tmp/autostart").exists())
+
     def test_package_and_management_failure_restore_data_version_and_service(self):
-        for fmt, mode, menu in product(('ipk', 'apk'), ('package_failed', 'http_failed'), (False, True)):
+        for fmt, mode, menu in product(('ipk', 'apk'), ('package_failed', 'http_failed', 'gateway_failed'), (False, True)):
             with self.subTest(format=fmt, failure=mode, menu=menu):
                 case, before = self.make_router(mode, fmt)
                 result = (

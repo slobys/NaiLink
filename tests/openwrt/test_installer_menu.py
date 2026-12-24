@@ -170,10 +170,15 @@ class InstallerMenuTests(unittest.TestCase):
     def test_explicit_older_release_still_works_without_the_new_shortcut(self):
         self.router.assets(version='0.6.14')
         with (self.router.root / 'fixtures/install').open('a') as stream:
-            stream.write('\nrm -f /usr/sbin/nailink\n')
+            stream.write('''
+rm -f /usr/sbin/nailink /usr/libexec/daed/repair-gateway /usr/libexec/daed/gateway-check
+rm -f /usr/share/daed-router/luci-proxy.sha256 /usr/libexec/daed/luci-proxy
+mv /usr/libexec/daed/luci-proxy.bin /usr/libexec/daed/luci-proxy
+''')
         result = self.router.run_router('/bin/sh', '/installer/install.sh', '--install', '--release', 'openwrt-v0.6.14', '--asset-dir', '/assets')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertNotIn('请选择', result.stdout)
+        self.assertIn('旧版安装包沿用原有的网页网关检查', result.stdout)
         self.assertEqual((self.router.root / 'etc/daed/wing.db-wal').read_text(), 'existing WAL')
         self.assertTrue((self.router.root / 'tmp/daemon-running').exists())
 

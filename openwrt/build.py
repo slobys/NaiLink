@@ -140,9 +140,19 @@ def verify_package(path, architecture, package, cpu, sdk, version):
             expected["usr/sbin/nailink"] = "files/nailink"
             expected["usr/libexec/daed/network-check"] = "network-check.sh"
             verify_elf(root / "usr/libexec/daed/btf-probe", cpu)
-            verify_elf(root / "usr/libexec/daed/luci-proxy", cpu)
+            gateway = root / "usr/libexec/daed/luci-proxy"
+            payload = gateway.with_name("luci-proxy.bin")
+            if not gateway.is_symlink() or gateway.readlink().as_posix() != payload.name or payload.is_symlink():
+                raise ValueError("Incorrect LuCI gateway entry")
+            verify_elf(payload, cpu)
+            if (root / "usr/share/daed-router/luci-proxy.sha256").read_text().strip() != sha256(payload):
+                raise ValueError("Packaged LuCI gateway digest mismatch")
+            expected["usr/libexec/daed/gateway-check"] = "gateway-check.sh"
+            expected["usr/libexec/daed/repair-gateway"] = "files/repair-gateway"
             executables = ["usr/bin/daed", "etc/init.d/daed", "usr/libexec/daed/check", "usr/libexec/daed/btf-probe", "usr/libexec/daed/luci-proxy"]
             executables.append("usr/libexec/daed/subscription-proxy")
+            executables.append("usr/libexec/daed/repair-gateway")
+            executables.append("usr/libexec/daed/gateway-check")
             installer = (HERE / "install.sh").read_text()
             installer = re.sub(r"^release=openwrt-v\d+\.\d+\.\d+$", "release=openwrt-v" + version, installer, flags=re.MULTILINE)
             if (root / "usr/sbin/daed-router-setup").read_text() != installer:
@@ -207,6 +217,7 @@ def main():
     package.mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE / "Makefile", package)
     shutil.copy2(HERE / "network-check.sh", package)
+    shutil.copy2(HERE / "gateway-check.sh", package)
     installer = (HERE / "install.sh").read_text()
     installer = re.sub(r"^release=openwrt-v\d+\.\d+\.\d+$", "release=openwrt-v" + args.version, installer, flags=re.MULTILINE)
     (package / "install.sh").write_text(installer)

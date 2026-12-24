@@ -45,7 +45,12 @@ class RouterTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="daed-router-test-")
         self.root = Path(self.temp.name) / "root"
-        shutil.copytree(self.base, self.root, symlinks=True)
+        # A reused rootfs may already have a live /dev/urandom. copytree
+        # would read it indefinitely. Fixtures create their own devices.
+        shutil.copytree(
+            self.base, self.root, symlinks=True,
+            ignore=lambda directory, names: names if Path(directory) == self.base / "dev" else [],
+        )
         (self.root / "tmp").mkdir(exist_ok=True)
         self.write("/dev/null", "")
         self.write("/www/luci-static/resources/luci.js", "// fixture\n")
@@ -90,11 +95,24 @@ case " $* " in *' --kernel '*)
 esac''')
         self.write("/installer/install.sh", (OPENWRT / "install.sh").read_bytes(), True)
         self.write("/fixtures/nailink", (OPENWRT / "files/nailink").read_bytes(), True)
+        self.write("/fixtures/gateway-check", (OPENWRT / "gateway-check.sh").read_bytes(), True)
+        for name in ("luci-cgi", "repair-gateway"):
+            self.write("/fixtures/" + name, (OPENWRT / "files" / name).read_bytes(), True)
+        self.script("/fixtures/luci-proxy", '''if [ "$1" = --maintenance ]; then exec /fixtures/bootstrap "$@"; fi
+[ "$REQUEST_METHOD" = POST ] && [ "$REQUEST_URI" = /cgi-bin/daed-router/session ] || exit 11
+[ "$(cat)" = '{}' ] || exit 12
+echo 'Status: 401 Unauthorized'
+echo
+echo '{"code":"session_expired"}' ''')
         self.script("/fixtures/install", '''[ ! -e /tmp/pm-fail ] || exit 17
 mkdir -p /usr/libexec/daed /usr/share/daed-router /etc/daed
 mkdir -p /www/cgi-bin
-cp /fixtures/btf-probe /usr/libexec/daed/luci-proxy
-cp /fixtures/btf-probe /www/cgi-bin/daed-router
+cp /fixtures/repair-gateway /usr/libexec/daed/
+cp /fixtures/gateway-check /usr/libexec/daed/
+cp /fixtures/luci-proxy /usr/libexec/daed/luci-proxy.bin
+sha256sum /fixtures/luci-proxy | cut -d ' ' -f1 > /usr/share/daed-router/luci-proxy.sha256
+ln -sf luci-proxy.bin /usr/libexec/daed/luci-proxy
+cp /fixtures/luci-cgi /www/cgi-bin/daed-router
 cp /fixtures/check /usr/libexec/daed/check
 cp /fixtures/btf-probe /usr/libexec/daed/btf-probe
 cp /installer/install.sh /usr/sbin/daed-router-setup
@@ -278,8 +296,6 @@ mkdir -p /etc/daed/cores
 echo '{{"current":"{engine}","mode":"tproxy","phase":"stable"}}' > /etc/daed/cores/state.json
 echo '{{"success":true}}'
 ''')
-                with (case.root / "fixtures/install").open("a") as stream:
-                    stream.write("\ncp /fixtures/bootstrap /usr/libexec/daed/luci-proxy\n")
                 failed = case.run_router("/bin/sh", "/installer/install.sh", "--menu", "--asset-dir", "/assets", input=choice + "\n")
                 self.assertIn("download_failed", failed.stderr)
                 self.assertNotEqual(failed.returncode, 0)
@@ -795,6 +811,7 @@ echo '{"ready":true,"phase":"ready"}' > /tmp/readiness''')
         self.assertFalse((self.root / "tmp/installed-daed-router").exists())
 
     def test_luci_postinst_clears_legacy_and_ucode_caches(self):
+        self.assertEqual(self.run_router("/fixtures/install").returncode, 0)
         recipe = (OPENWRT / "Makefile").read_text()
         script = recipe.split("define Package/luci-app-daed-router/postinst\n", 1)[1].split("\nendef", 1)[0].replace("$$", "$")
         self.write("/postinst", script)

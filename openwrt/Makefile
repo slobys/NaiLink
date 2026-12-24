@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed-router
-PKG_VERSION:=$(if $(DAED_VERSION),$(DAED_VERSION),0.6.96)
+PKG_VERSION:=$(if $(DAED_VERSION),$(DAED_VERSION),0.6.97)
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT AGPL-3.0-only
 PKG_MAINTAINER:=slobys
@@ -65,7 +65,14 @@ define Package/daed-router/install
 	$(INSTALL_BIN) ./files/daed-check $(1)/usr/libexec/daed/check
 	$(INSTALL_BIN) ./files/subscription-proxy $(1)/usr/libexec/daed/subscription-proxy
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/btf-probe $(1)/usr/libexec/daed/btf-probe
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/luci-proxy $(1)/usr/libexec/daed/luci-proxy
+	# Keep exactly one executable payload. Both public entry points are
+	# recoverable offline, including a same-version install skipped by opkg.
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/luci-proxy $(1)/usr/libexec/daed/luci-proxy.bin
+	$(LN) luci-proxy.bin $(1)/usr/libexec/daed/luci-proxy
+	sha256sum $(PKG_BUILD_DIR)/luci-proxy | cut -d ' ' -f1 > $(1)/usr/share/daed-router/luci-proxy.sha256
+	chmod 0644 $(1)/usr/share/daed-router/luci-proxy.sha256
+	$(INSTALL_BIN) ./gateway-check.sh $(1)/usr/libexec/daed/gateway-check
+	$(INSTALL_BIN) ./files/repair-gateway $(1)/usr/libexec/daed/repair-gateway
 	# dae resolves assets under its application name; OpenWrt owns them in v2ray.
 	$(INSTALL_DIR) $(1)/usr/share/daed
 	$(LN) ../v2ray/geosite.dat $(1)/usr/share/daed/geosite.dat
@@ -73,6 +80,14 @@ define Package/daed-router/install
 	echo '$(PKG_VERSION)-$(PKG_RELEASE)' > $(1)/usr/share/daed-router/version
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) ./files/keep-daed $(1)/lib/upgrade/keep.d/daed-router
+endef
+
+define Package/daed-router/postinst
+#!/bin/sh
+if [ -z "$$IPKG_INSTROOT" ]; then
+	/bin/sh /usr/libexec/daed/repair-gateway --runtime || exit 1
+fi
+exit 0
 endef
 
 define Package/luci-app-daed-router/install
@@ -89,6 +104,7 @@ endef
 define Package/luci-app-daed-router/postinst
 #!/bin/sh
 if [ -z "$$IPKG_INSTROOT" ]; then
+	/bin/sh /usr/libexec/daed/repair-gateway || exit 1
 	rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*.json
 	rm -rf /tmp/luci-modulecache
 	/etc/init.d/rpcd reload

@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Shared by LuCI postinst and the verified installer. No UCI writes.
+set -eu
+umask 077
+dir=/usr/libexec/daed
+proxy=$dir/luci-proxy
+cgi=/www/cgi-bin/daed-router
+tmp=''
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+fail() { echo "NaiLink: 网页网关检查失败，$1" >&2; exit 1; }
+repaired() { echo "NaiLink: 已修复网页网关 $1。" >&2; }
+# Stock BusyBox lacks stat. Only read the first four fields for fixed paths.
+# shellcheck disable=SC2012
+metadata() { LC_ALL=C ls -ldn "$1" | awk 'NR==1 {print $2 ":" $3 ":" $4 ":" $1}'; }
+
+# Keep the sole ELF outside the web root. Only the fixed, relative link
+# belongs here: never chmod through a link or make an unknown file executable.
+for parent in /usr/libexec /usr/libexec/daed /usr/share/daed-router /www /www/cgi-bin; do
+	[ ! -L "$parent" ] || fail "$parent 是符号链接，未改动目标。"
+done
+[ -d "$dir" ] || fail '缺少管理程序目录。'
+cd "$dir"
+if [ ! -f luci-proxy.bin ] || [ -L luci-proxy.bin ] || [ ! -s luci-proxy.bin ]; then
+	fail '管理程序文件异常。'
+fi
+mode=$(metadata luci-proxy.bin)
+case "$mode" in 1:0:0:-*) ;; *) fail '管理程序属主或硬链接异常。' ;; esac
+manifest=/usr/share/daed-router/luci-proxy.sha256
+if [ ! -f "$manifest" ] || [ -L "$manifest" ]; then fail '缺少管理程序校验文件。'; fi
+case "$(metadata "$manifest")" in 1:0:0:-rw-r--r--|1:0:0:-r--------|1:0:0:-rw-------) ;; *) fail '管理程序校验文件权限异常。' ;; esac
+expected=$(cat "$manifest") || fail '缺少管理程序校验值。'
+case "$expected" in *[!a-f0-9]*|'') fail '管理程序校验值无效。' ;; esac
+[ "${#expected}" = 64 ] || fail '管理程序校验值无效。'
+printf '%s  luci-proxy.bin\n' "$expected" | sha256sum -c - >/dev/null || fail '管理程序校验失败。'
+if [ "$mode" != 1:0:0:-rwxr-xr-x ]; then
+	chmod 0755 luci-proxy.bin || fail '无法恢复管理程序权限。'
+	repaired 'luci-proxy.bin'
+fi
+if [ ! -L "$proxy" ] || [ "$(readlink "$proxy")" != luci-proxy.bin ]; then
+	if [ -d "$proxy" ] || [ -L "$proxy" ]; then fail '管理程序入口指向异常。'; fi
+	tmp=$(mktemp "$dir/.gateway.XXXXXX")
+	ln -sf luci-proxy.bin "$tmp" || fail '无法创建管理程序入口。'
+	mv -f "$tmp" "$proxy" || fail '无法恢复管理程序入口。'
+	tmp=''
+	repaired 'luci-proxy'
+fi
+
+# A runtime package may be installed alone, before the LuCI package.
+if [ "${1:-}" = --runtime ] && [ ! -f /usr/share/luci/menu.d/luci-app-daed-router.json ]; then exit 0; fi
+[ -d /www ] || fail '缺少 LuCI 网页目录。'
+if [ ! -d /www/cgi-bin ]; then mkdir -m 0755 /www/cgi-bin || fail '无法创建 CGI 目录。'; fi
+if [ -L "$cgi" ] || { [ -e "$cgi" ] && [ ! -f "$cgi" ]; }; then fail 'CGI 入口路径异常。'; fi
+# Kept byte-identical to files/luci-cgi by the package regression test.
+cgi_entry() {
+	printf '%s\n' '#!/bin/sh' '# SPDX-License-Identifier: AGPL-3.0-only' 'exec /usr/libexec/daed/luci-proxy'
+}
+if [ ! -f "$cgi" ] || [ "$(metadata "$cgi")" != 1:0:0:-rwxr-xr-x ] || ! cgi_entry | cmp -s "$cgi" -; then
+	tmp=$(mktemp /www/cgi-bin/.daed-router.XXXXXX)
+	cgi_entry > "$tmp" || fail '无法写入 CGI 入口。'
+	chmod 0755 "$tmp" || fail '无法恢复 CGI 权限。'
+	mv -f "$tmp" "$cgi" || fail '无法恢复 CGI 入口。'
+	tmp=''
+	repaired 'daed-router'
+fi
+
+# Exercise the actual wrapper and ELF without a LuCI login or a running dae.
+# An empty session is rejected before ubus or the management backend is used.
+reply=$(printf '{}' | env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+	REQUEST_METHOD=POST SCRIPT_NAME=/cgi-bin/daed-router PATH_INFO=/session \
+	REQUEST_URI=/cgi-bin/daed-router/session SERVER_PROTOCOL=HTTP/1.1 GATEWAY_INTERFACE=CGI/1.1 \
+	SERVER_NAME=127.0.0.1 SERVER_PORT=80 HTTP_HOST=127.0.0.1 HTTP_ORIGIN=http://127.0.0.1 \
+	CONTENT_TYPE=application/json CONTENT_LENGTH=2 "$cgi") || fail 'CGI 入口无法执行。'
+case "$reply" in
+	'Status: 401 '*'"code":"session_expired"'*) ;;
+	*) fail 'CGI 授权响应异常。' ;;
+esac
+
+# A working CGI can still be masked by a custom web server. Never rewrite
+# shared listener settings, follow redirects, or undo an update on that basis.
+if [ "${1:-}" != --runtime ] && command -v curl >/dev/null 2>&1 && pidof uhttpd >/dev/null 2>&1; then
+	if ! diagnostic=$(/bin/sh /usr/libexec/daed/gateway-check); then
+		printf 'NaiLink: CGI 自检通过，网页服务转发尚未确认。\n%s\n' "$diagnostic" >&2
+	fi
+fi

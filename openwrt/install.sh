@@ -7,7 +7,7 @@ set -eu
 umask 077
 
 REPOSITORY=slobys/NaiLink
-release=openwrt-v0.6.96
+release=openwrt-v0.6.97
 asset_dir=''
 local_cores=0
 local_core_archive=''
@@ -600,6 +600,10 @@ restore_previous_install() {
 		fi
 		tar -xzf "$backup" -C / || return 1
 		restore_rules_snapshot || return 1
+		# Older releases used a regular executable and had no repair hook.
+		if [ -f /usr/libexec/daed/repair-gateway ]; then
+			/bin/sh /usr/libexec/daed/repair-gateway || return 1
+		fi
 		/etc/init.d/rpcd reload >/dev/null 2>&1 || :
 	fi
 	if [ "$was_autostart" = 1 ]; then /etc/init.d/daed enable || return 1
@@ -690,6 +694,8 @@ uninstall_daed() {
 	rm -f /usr/libexec/daed/cores/sing-box /usr/libexec/daed/cores/mihomo /usr/libexec/daed/cores/mihomo.previous-*
 	rmdir /usr/libexec/daed/cores 2>/dev/null || :
 	rm -f /usr/libexec/daed/luci-proxy /www/cgi-bin/daed-router
+	rm -f /usr/libexec/daed/luci-proxy.bin /usr/libexec/daed/repair-gateway
+	rm -f /usr/share/daed-router/luci-proxy.sha256 /usr/libexec/daed/gateway-check
 	for link in /etc/rc.d/[SK][0-9][0-9]daed; do [ ! -L "$link" ] || rm -f "$link"; done
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || :
 	printf 'NaiLink: Uninstalled. Configuration/database backup: %s. Existing BTF retained.\n' "${backup:-no existing data}"
@@ -779,6 +785,47 @@ verify_record() {
 	fetch "$file"
 	printf '%s  %s\n' "$hash" "$stage/$file" | sha256sum -c - >/dev/null || fail "Checksum mismatch: $file"
 }
+# A same-version package transaction may do nothing, including skipping its
+# postinst. Recover missing private gateway files only from the local runtime
+# already selected for this architecture. Never unpack a runtime over /.
+recover_gateway_files() (
+	for parent in /usr/libexec /usr/libexec/daed /usr/share/daed-router; do
+		[ -d "$parent" ] && [ ! -L "$parent" ] || exit 1
+	done
+	set -- usr/libexec/daed/luci-proxy.bin usr/share/daed-router/luci-proxy.sha256 \
+		usr/libexec/daed/repair-gateway usr/libexec/daed/gateway-check
+	missing=0
+	for item do
+		[ ! -L "/$item" ] && { [ ! -e "/$item" ] || [ -f "/$item" ]; } || exit 1
+		[ -s "/$item" ] || missing=1
+	done
+	[ "$missing" = 1 ] || exit 0
+	archive="$stage/$runtime_file"
+	expected=$(printf '%s\n' "$runtime" | cut -f5)
+	printf '%s  %s\n' "$expected" "$archive" | sha256sum -c - >/dev/null || exit 1
+	scratch="$stage/gateway"
+	mkdir -m 0700 "$scratch" || exit 1
+	if [ "$format" = apk ]; then
+		apk extract --no-network --allow-untrusted --no-chown --destination "$scratch" "$archive" || exit 1
+	else
+		tar -xzOf "$archive" ./data.tar.gz | tar -xzf - -C "$scratch" \
+			"./$1" "./$2" "./$3" "./$4" || exit 1
+	fi
+	for item do
+		[ -f "$scratch/$item" ] && [ -s "$scratch/$item" ] && [ ! -L "$scratch/$item" ] || exit 1
+	done
+	temp=''
+	trap '[ -z "$temp" ] || rm -f "$temp"' EXIT
+	for item do
+		[ ! -s "/$item" ] || continue
+		temp=$(mktemp "/${item%/*}/.nailink.XXXXXX") || exit 1
+		case "$item" in *.sha256) perm=0644 ;; *) perm=0755 ;; esac
+		cat "$scratch/$item" > "$temp" && chmod "$perm" "$temp" && mv -f "$temp" "/$item" || exit 1
+		temp=''
+		printf 'NaiLink: 已从校验通过的安装包恢复 /%s。\n' "$item"
+	done
+)
+
 prepare_rollback_manifest() {
 	for original in /etc/daed /etc/config/daed /etc/daed/wing.db /etc/daed/wing.db-wal /etc/daed/wing.db-shm; do
 		[ ! -L "$original" ] || fail 'Cannot prepare rollback for symlinked configuration/database. Existing service/data were not changed; back up the external data before a manual upgrade.'
@@ -1106,6 +1153,18 @@ if [ "$resume_first_core" = 0 ]; then
 	fi
 fi
 if ! installed daed-router || ! installed luci-app-daed-router; then fail 'Native packages were not both installed.'; fi
+# Native solvers can skip postinst for the same version. Verify the CGI
+# response before starting services, while the previous version can roll back.
+# Explicit historical releases through 0.6.96 have a regular executable and
+# no recovery files. Keep their original checks without executing new hooks.
+if [ "$explicit_release" = 1 ] && version_at_least 0.6.96 "$version" &&
+	[ -f /usr/libexec/daed/luci-proxy ] && [ ! -L /usr/libexec/daed/luci-proxy ] &&
+	[ ! -e /usr/libexec/daed/luci-proxy.bin ] && [ ! -e /usr/libexec/daed/repair-gateway ]; then
+	printf 'NaiLink: 旧版安装包沿用原有的网页网关检查。\n'
+else
+	recover_gateway_files || fail '无法从已校验的安装包恢复网页网关文件。'
+	/bin/sh /usr/libexec/daed/repair-gateway || fail '网页网关自动修复失败，未通过授权入口验证。'
+fi
 if [ ! -x /usr/bin/daed ] || [ ! -x /usr/libexec/daed/check ] || \
 	[ ! -x /usr/libexec/daed/luci-proxy ] || [ ! -x /www/cgi-bin/daed-router ]; then fail 'Installed runtime or LuCI gateway is incomplete.'; fi
 for asset in geosite.dat geoip.dat; do
