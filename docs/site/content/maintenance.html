@@ -11,14 +11,23 @@
 </p>
 <h2 id="current-version">v$version 更新与验证范围</h2>
 <p>
-  v$version 定期跟踪 sing-box 和 mihomo
+  服务进程已运行、管理端口尚未就绪时，面板会自动重试并保留当前标签页。约一分钟后仍未就绪，可手动重试或查看运行日志。
+  面板不会启动已停止的服务。
+</p>
+<p>
+  使用安装脚本或通用包首次安装时，默认关闭开机自启。升级保留自启选择、节点和配置。
+  在隔离的 OpenWrt 24.10.4 和 25.12.4 环境中验证了面板恢复，首装和升级使用模拟安装流程验证，未进行实机断电测试。
+</p>
+<h3 id="core-release">0.6.94 的内核更新与验证</h3>
+<p>
+  NaiLink 定期跟踪 sing-box 和 mihomo
   官方稳定版，兼容验证通过后提供在线更新。当前内核可在原接管方式下更新并在失败时回退。<a
     href="https://github.com/slobys/NaiLink/releases/tag/$release"
     >查看正式版与安装包</a
   >。
 </p>
 <p>
-  在 OpenWrt 25.12.6 的 NanoPi R4S 上验证了两套真实内核更新、启动失败回退与 HTTPS。候选 ARM64 APK 从 0.6.93
+  在 OpenWrt 25.12.6 的 NanoPi R4S 上验证了两套真实内核更新、启动失败回退与 HTTPS。0.6.94 候选 ARM64 APK 从 0.6.93
   升级后，面板、局域网联网和原配置均已核验。
 </p>
 <h3 id="ipv6-release">0.6.89 的 IPv6 验证</h3>
