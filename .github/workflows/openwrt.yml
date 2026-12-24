@@ -60,7 +60,7 @@ jobs:
           python3 -m unittest discover -s tests/repository -v
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck -s sh -e SC1091 openwrt/install.sh openwrt/universal-install.sh openwrt/files/nailink openwrt/files/daed-check openwrt/files/rpcd-daed openwrt/files/subscription-proxy openwrt/subscription-check.sh openwrt/network-check.sh openwrt/files/repair-gateway openwrt/gateway-check.sh
+          shellcheck -s sh -e SC1091 openwrt/install.sh openwrt/universal-install.sh openwrt/files/nailink openwrt/files/daed-check openwrt/files/rpcd-daed openwrt/files/subscription-proxy openwrt/subscription-check.sh openwrt/network-check.sh openwrt/files/repair-gateway openwrt/files/gateway-check
           shellcheck -s sh -e SC1091,SC2034,SC3043 openwrt/files/daed.init openwrt/files/maintenance.init
           node --test tests/openwrt/ui.test.cjs
           curl -fL --proto '=https' -o /tmp/daed-rootfs.tar.gz https://downloads.openwrt.org/releases/24.10.4/targets/x86/64/openwrt-24.10.4-x86-64-rootfs.tar.gz
@@ -424,6 +424,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential gawk gettext libncurses-dev libssl-dev python3 rsync unzip zstd
           python3 scripts/fetch-openwrt-sdk.py --target '${{ matrix.target }}' --work /tmp/daed-sdk
           python3 openwrt/build.py --target '${{ matrix.target }}' --binary .build/runtime/daed --btf-probe .build/runtime/btf-probe --luci-proxy .build/runtime/luci-proxy --version "$VERSION" --work /tmp/daed-sdk --output .build/packages
+          python3 openwrt/verify-gateway-packages.py .build/packages '/tmp/daed-sdk/${{ matrix.target }}'
       - name: Real APK architecture, preflight and uninstall tests
         if: matrix.target == 'apk-x86_64'
         run: |

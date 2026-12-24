@@ -14,7 +14,7 @@ class GatewayCheckTests(unittest.TestCase):
         self.router.setUp()
         self.addCleanup(self.router.tearDown)
         self.root = self.router.root
-        self.router.write("/check.sh", (test_router.OPENWRT / "gateway-check.sh").read_bytes())
+        self.router.write("/check.sh", (test_router.OPENWRT / "files/gateway-check").read_bytes())
         self.router.write("/usr/share/daed-router/version", "0.6.96-1\n")
         self.router.script("/www/cgi-bin/daed-router", "exit 1")
         self.router.script("/usr/libexec/daed/luci-proxy", "exit 1")

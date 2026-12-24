@@ -71,7 +71,7 @@ define Package/daed-router/install
 	$(LN) luci-proxy.bin $(1)/usr/libexec/daed/luci-proxy
 	sha256sum $(PKG_BUILD_DIR)/luci-proxy | cut -d ' ' -f1 > $(1)/usr/share/daed-router/luci-proxy.sha256
 	chmod 0644 $(1)/usr/share/daed-router/luci-proxy.sha256
-	$(INSTALL_BIN) ./gateway-check.sh $(1)/usr/libexec/daed/gateway-check
+	$(INSTALL_BIN) ./files/gateway-check $(1)/usr/libexec/daed/gateway-check
 	$(INSTALL_BIN) ./files/repair-gateway $(1)/usr/libexec/daed/repair-gateway
 	# dae resolves assets under its application name; OpenWrt owns them in v2ray.
 	$(INSTALL_DIR) $(1)/usr/share/daed

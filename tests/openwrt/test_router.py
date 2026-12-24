@@ -95,7 +95,7 @@ case " $* " in *' --kernel '*)
 esac''')
         self.write("/installer/install.sh", (OPENWRT / "install.sh").read_bytes(), True)
         self.write("/fixtures/nailink", (OPENWRT / "files/nailink").read_bytes(), True)
-        self.write("/fixtures/gateway-check", (OPENWRT / "gateway-check.sh").read_bytes(), True)
+        self.write("/fixtures/gateway-check", (OPENWRT / "files/gateway-check").read_bytes(), True)
         for name in ("luci-cgi", "repair-gateway"):
             self.write("/fixtures/" + name, (OPENWRT / "files" / name).read_bytes(), True)
         self.script("/fixtures/luci-proxy", '''if [ "$1" = --maintenance ]; then exec /fixtures/bootstrap "$@"; fi
