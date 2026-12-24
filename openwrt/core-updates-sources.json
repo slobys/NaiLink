@@ -1,16 +1,16 @@
 {
   "sing-box": {
-    "version": "1.14.9-nailink.1",
-    "upstream": "1.14.9",
-    "commit": "45705f2fd5aaece9b64ee55802b5ec04e658c6a0",
-    "source_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/45705f2fd5aaece9b64ee55802b5ec04e658c6a0",
-    "source_sha256": "04cbbccd0efe6637527e0f2a0843b0f74ef02c3c50283fc8aadaa57298044389"
+    "version": "1.14.11-nailink.1",
+    "upstream": "1.14.11",
+    "commit": "dd41fd809165ededc39f55d8017713cc7a223b30",
+    "source_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/dd41fd809165ededc39f55d8017713cc7a223b30",
+    "source_sha256": "1d28fdc10a4145876fb20f10f95b9294aaaa76ba17bec76d419731286f4f8f64"
   },
   "mihomo": {
-    "version": "1.19.34-nailink.1",
-    "upstream": "1.19.34",
-    "commit": "0455d0d28c4526937380505153e65a843d8612e8",
-    "source_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.34",
-    "source_sha256": "e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028"
+    "version": "1.19.35-nailink.1",
+    "upstream": "1.19.35",
+    "commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+    "source_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+    "source_sha256": "d30a404516000f336457e2e06af3b810b9296795e8ec5ff108da38fbb18b5715"
   }
 }
