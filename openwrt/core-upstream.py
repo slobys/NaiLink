@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -90,6 +91,16 @@ def candidate_catalog(plan, baseline, archives):
     return catalog
 
 
+def install_archive(builder, engine, cpu, archives, cache):
+    """Resolve a first-install fixture from the installer pins, never the update catalog."""
+    # A cache miss must not inject an older binary into the publishable candidates.
+    if cache.resolve() == archives.resolve() or archives.resolve() in cache.resolve().parents:
+        raise ValueError("Keep install fixtures outside the candidate archives")
+    cache.mkdir(parents=True, exist_ok=True)
+    files, _ = builder["core_files"](archives, cache, True, only=(engine, cpu))
+    return files[f"assets/cores/{engine}-{cpu}.tar.gz"].resolve(strict=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -101,7 +112,16 @@ def main():
     finalize.add_argument("--plan", type=Path, required=True)
     finalize.add_argument("--archives", type=Path, required=True)
     finalize.add_argument("--output", type=Path, required=True)
+    install = commands.add_parser("install-archive")
+    install.add_argument("--engine", choices=REPOSITORIES, required=True)
+    install.add_argument("--cpu", choices=("x86_64", "arm64"), required=True)
+    install.add_argument("--archives", type=Path, required=True)
+    install.add_argument("--cache", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "install-archive":
+        builder = runpy.run_path(str(ROOT / "build-universal.py"))
+        print(install_archive(builder, args.engine, args.cpu, args.archives, args.cache))
+        return
     if args.command == "check":
         if re.fullmatch(r"[1-9][0-9]*", args.run_id) is None:
             parser.error("--run-id must be a positive integer")

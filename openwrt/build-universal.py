@@ -98,10 +98,12 @@ def pinned_cores():
             yield engine, cpu, release, filename, digest
 
 
-def core_files(directory, cache, download):
+def core_files(directory, cache, download, *, only=None):
     assets = {}
     sums = []
     for engine, cpu, release, filename, checksum in pinned_cores():
+        if only is not None and (engine, cpu) != only:
+            continue
         asset = directory / filename
         if not asset.is_file():
             asset = cache / filename

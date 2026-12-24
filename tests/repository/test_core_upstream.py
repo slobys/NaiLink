@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 OPENWRT = Path(__file__).resolve().parents[2] / "openwrt"
 TRACKER = runpy.run_path(str(OPENWRT / "core-upstream.py"))
@@ -63,6 +64,46 @@ class CoreUpstreamTest(unittest.TestCase):
             (archives / catalog["engines"]["mihomo"]["assets"]["arm64"]["archive"]).write_bytes(b"modified")
             with self.assertRaisesRegex(ValueError, "Rebuilt approved core differs"):
                 create(plan, baseline, archives)
+
+    def test_install_fixture_uses_pinned_archive_not_moving_catalog(self):
+        builder = runpy.run_path(str(OPENWRT / "build-universal.py"))
+        pin = b"pinned install"
+        rows = [("mihomo", "x86_64", "stable-base", "pinned.tar.gz", hashlib.sha256(pin).hexdigest())]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archives, cache = root / "updates", root / "install"
+            archives.mkdir()
+            candidate = archives / "newer.tar.gz"
+            candidate.write_bytes(b"verified candidate")
+
+            def download(argv, check):
+                self.assertTrue(check)
+                self.assertEqual(argv[-1], builder["RELEASE"] + "/stable-base/pinned.tar.gz")
+                Path(argv[argv.index("-o") + 1]).write_bytes(pin)
+
+            with patch.dict(builder["core_files"].__globals__, pinned_cores=lambda: rows), \
+                    patch("subprocess.run", side_effect=download) as fetch:
+                get = TRACKER["install_archive"]
+                path = get(builder, "mihomo", "x86_64", archives, cache)
+                self.assertEqual(path.read_bytes(), pin)
+                self.assertEqual(path.parent, cache)
+                self.assertEqual(list(archives.iterdir()), [candidate])
+                self.assertEqual(candidate.read_bytes(), b"verified candidate")
+                local = archives / "pinned.tar.gz"
+                local.write_bytes(pin)
+                self.assertEqual(get(builder, "mihomo", "x86_64", archives, cache), local)
+                local.write_bytes(b"wrong content")
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    get(builder, "mihomo", "x86_64", archives, cache)
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    get(builder, "mihomo", "x86_64", archives, archives / "cache")
+                fetch.assert_called_once()
+
+    def test_gateway_keeps_install_and_upgrade_fixtures_separate(self):
+        workflow = (OPENWRT.parent / ".github/workflows/openwrt.yml").read_text()
+        self.assertIn("core-upstream.py install-archive --engine mihomo", workflow)
+        self.assertIn('DAED_TEST_MIHOMO_ARCHIVE="$mihomo_archive"', workflow)
+        self.assertIn('DAED_TEST_CORE_UPDATES="$GITHUB_WORKSPACE/.build/reviewed-cores"', workflow)
 
     def test_reality_patch_accepts_upstream_without_the_legacy_filter(self):
         source = (
