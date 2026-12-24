@@ -85,7 +85,11 @@ nslookup raw.githubusercontent.com</code></pre>
     <code>rpc_timeout</code>：授权服务不可用或超时，不代表密码错误。稍后重试；持续失败时检查固件的 ubus/rpcd
     与插件安装。
   </li>
-  <li><code>gateway_missing</code>：CGI 网关不存在或请求方法被网页服务阻止，检查固件是否启用 CGI，并更新插件。</li>
+  <li>
+    出现 <code>gateway_missing</code> 或 HTTP 404 时，先在安装菜单选择 1，安装或更新至 0.6.97 或更高版本。即使版本相同，也会检查入口并修复权限。无需先卸载。
+    如果本机自检通过仍报错，请检查网页服务或反向代理能否将 POST 请求转发到 <code>/cgi-bin/daed-router/session</code>。
+    自检使用空会话，返回 <code>401 session_expired</code> 表示网关正常拒绝未登录请求。
+  </li>
   <li>
     <code>gateway_unavailable</code> / <code>invalid_response</code> /
     <code>network_error</code>：网页服务异常、被其他页面接管或浏览器无法连接，请使用原始后台地址重新加载。
