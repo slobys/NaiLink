@@ -1,8 +1,8 @@
 {
   "title": "NaiLink · 奶油互联",
   "url": "https://slobys.github.io/NaiLink/",
-  "version": "0.6.95",
-  "release": "openwrt-v0.6.95",
+  "version": "0.6.96",
+  "release": "openwrt-v0.6.96",
   "groups": [
     {
       "title": "开始使用",

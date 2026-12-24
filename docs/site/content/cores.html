@@ -135,7 +135,8 @@ TUN：局域网设备 → nailink0 虚拟网卡 → 当前内核 → 分流出�
     <strong>选择接管方式并检查</strong>
     <p>
       sing-box、mihomo 可选非 TUN 或
-      TUN。点击<strong>检查兼容性</strong>；若提示缺少模块，按需点击<strong>安装接管依赖</strong>，完成后重新检查。
+      TUN。点击<strong>检查兼容性</strong>。如果只缺可安装的依赖，会提示<strong>切换时自动补齐接管依赖</strong>。
+      确认切换后会从本固件软件源安装匹配的模块并复查。在此期间原内核继续运行。如果没有匹配包，请检查固件软件源。
     </p>
   </li>
   <li>

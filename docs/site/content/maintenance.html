@@ -11,6 +11,19 @@
 </p>
 <h2 id="current-version">v$version 更新与验证范围</h2>
 <p>
+  手动测速分别显示首次请求和在同一连接上的后续请求。用途测试缓存按节点隔离。dae 优化了 DNS 和 VLESS WebSocket TLS 建连，限制备用连接数量。
+</p>
+<p>
+  对 YouTube 视频，dae 按实际选中的 WebSocket 节点优先使用 TCP。sing-box 与 mihomo 在能够确认群组均为单跳 WebSocket 时启用此策略。
+  切换内核后，由新内核按自己的 DNS 策略解析近期视频域名。
+</p>
+<p>
+  在 NanoPi R4S 的 OpenWrt 25.12.7 上从 0.6.95 升级后，依次验证 dae、sing-box、mihomo 并切回 dae。
+  首次切换自动补齐了匹配的 TPROXY 和连接跟踪模块。各阶段局域网 DNS 和网页连接测试通过。切换前后的业务数据、配置和开机设置一致。
+  这些测试没有测量持续视频吞吐。详细结果见<a href="https://github.com/slobys/NaiLink/blob/openwrt-v$version/openwrt/VALIDATION.md">验证记录</a>。
+</p>
+<h3 id="startup">0.6.95 的启动与面板恢复</h3>
+<p>
   服务进程已运行、管理端口尚未就绪时，面板会自动重试并保留当前标签页。约一分钟后仍未就绪，可手动重试或查看运行日志。
   面板不会启动已停止的服务。
 </p>
