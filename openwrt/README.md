@@ -1,5 +1,11 @@
 # NaiLink · 奶油互联
 
+## 0.6.95 面板恢复与开机启动
+
+使用安装脚本或通用安装包首次安装时，管理服务当次可用，默认关闭开机自启。下次通电或重启后，在 LuCI 的“服务 → NaiLink”中点击“启动服务”。升级会保留原有的自启动选择、节点和配置。
+
+服务已在运行但管理端口尚未就绪时，面板会自动重试。持续失败时可以手动重试或查看运行日志。页面重试不会启动已停止的服务。
+
 ## 0.6.89 IPv6 网页与兼容内核
 
 新建默认预设在 CN 直连前补齐 Google、YouTube、GitHub 的 IPv6 分类；只迁移未编辑的旧默认预设。sing-box / mihomo 遵循节点引导 DNS，网站 DNS 保留。mihomo 1.19.34-nailink.1 同时保留 IP 路由判断、代理域名拨号和原生直连；旧内核需在内核窗口检查兼容更新，插件升级不静默替换已有内核。最终 ARM64 安装包已经五模式和三个浏览器 IPv6 实测，见 `docs/performance-validation-2026-11-17.md`。
@@ -26,7 +32,7 @@
 维护者可勾选工作流的 `publish` 发布，或在仓库启用 `NAILINK_AUTO_CORE_UPDATES=true` 随定时任务发布。全部回归通过后，工作流先发布归档并复核下载文件，随后更新 main 上的面板清单。
 
 支持 OpenWrt、ImmortalWrt、iStoreOS 的现代 LuCI，提供 x86_64 / ARM64 及试验性 ARMv7 / MIPS32 / MIPSel32 的
-IPK 和 APK v3 安装包。当前正式版 [openwrt-v0.6.94](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.94) 同时提供 [x86_64 / ARM64 通用安装包](https://slobys.github.io/NaiLink/installation.html#portable)。
+IPK 和 APK v3 安装包。[0.6.95 发行页](https://github.com/slobys/NaiLink/releases/tag/openwrt-v0.6.95) 同时提供 [x86_64 / ARM64 通用安装包](https://slobys.github.io/NaiLink/installation.html#portable)。
 
 本项目从 0.6.14 起更名为 NaiLink（奶油互联），侧边栏显示 **NaiLink**。0.6.13 及更早版本显示 **Daed**。沿用原有包名、服务、路径和配置，可继续保留数据升级。
 

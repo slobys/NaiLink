@@ -49,8 +49,29 @@ async function signIn(page, base) {
           ),
         })
       })
+      // LuCI auth can succeed before daed starts listening. Only the iframe
+      // should retry, keeping the authenticated parent and its history intact.
+      const gateway = base + '/cgi-bin/daed-router/'
+      let documents = 0
+      let sessions = 0
+      page.on('request', (request) => {
+        if (request.url() === gateway + 'session') sessions++
+      })
+      await context.route(gateway, (route) => {
+        if (++documents > 1) return route.continue()
+        return route.fulfill({
+          status: 502,
+          contentType: 'text/plain; charset=utf-8',
+          body: 'NaiLink 服务暂时不可用，请重试或查看运行日志。\n',
+        })
+      })
       await signIn(page, base)
+      await page.getByText(/面板会自动重试/).waitFor()
       await page.frameLocator('iframe').locator('[data-workspace="dashboard"]').waitFor({ timeout: 45000 })
+      assert.equal(documents, 2)
+      assert.equal(sessions, 1)
+      assert.equal(await page.getByText(/面板会自动重试/).count(), 0)
+      await context.unroute(gateway)
       const cookies = await context.cookies()
       const cookie = cookies.find((item) => item.name === 'daed_luci_session')
       assert.ok(cookie && cookie.httpOnly)
@@ -97,7 +118,7 @@ async function signIn(page, base) {
       await page.getByRole('button', { name: '重新加载' }).click()
       await page.frameLocator('iframe').locator('[data-workspace="dashboard"]').waitFor({ timeout: 45000 })
       assert.deepEqual(errors, [])
-      results.push({ label, activeRPCSession: true, csrf: true, diagnostics: true, retry: true })
+      results.push({ label, activeRPCSession: true, csrf: true, diagnostics: true, retry: true, coldBoot: true })
       await context.close()
     }
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(results, null, 2))

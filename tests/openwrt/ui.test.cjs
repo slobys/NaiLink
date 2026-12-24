@@ -8,7 +8,7 @@ const htdocs = path.join(__dirname, '../../openwrt/htdocs');
 const menu = JSON.parse(fs.readFileSync(path.join(__dirname, '../../openwrt/files/menu.json')));
 const panelModule = menu['admin/services/daed/dashboard'].action.path.split('/').pop();
 
-function load(name, protocol = 'http:', page = 'dashboard') {
+function load(name, protocol = 'http:', page = 'dashboard', clock = {}) {
   const polls = [];
   let viewDefinitions = 0;
   const calls = [];
@@ -22,7 +22,7 @@ function load(name, protocol = 'http:', page = 'dashboard') {
   const context = vm.createContext({
     window: { location: { protocol, pathname: '/cgi-bin/luci/admin/services/daed/' + page, reload: () => calls.push(['reload']) } },
     L: { env: { sessionid: '1234567890abcdef1234567890abcdef' } },
-    AbortController, setTimeout, clearTimeout,
+    AbortController, setTimeout, clearTimeout, ...clock,
     fetch: async (url, options) => { fetchCalls.push([url, options]); if (networkFailure) throw new Error('offline'); return response || {ok: authorized, status: authorized ? 204 : 401, headers: new Headers()}; },
     view: { extend: value => { viewDefinitions++; return value; } },
     baseclass: { extend: value => value },
@@ -93,6 +93,100 @@ test('HTTP and HTTPS dashboards embed the authenticated same-origin gateway', ()
     assert.equal(elements(tree, 'a').length, 0);
     assert.equal(elements(tree, 'h2').length, 0);
   }
+});
+
+function bootFrame(name = panelModule, page = 'dashboard') {
+  const timers = new Map();
+  const module = load(name, 'https:', page, {
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  const frame = module.view.render({running:true,authorized:true});
+  const tree = {children:[frame], get textContent(){ return this.children.map(n => n.textContent).join(''); }};
+  frame.before = node => {
+    tree.children.unshift(node);
+    node.remove = () => tree.children.splice(tree.children.indexOf(node), 1);
+    node.replaceChildren = (...children) => {node.children = children;};
+  };
+  frame.replaceWith = node => {tree.children = [node];};
+  const reloads = [];
+  frame.isConnected = true;
+  frame.contentWindow = { location: { reload() { reloads.push(frame.attrs.src); } } };
+  function navigate(text, type = 'text/plain', pathname = '/cgi-bin/daed-router/') {
+    frame.contentDocument = text == null ? null : {contentType:type, location:{pathname}, body:{textContent:text}};
+    frame.attrs.load({currentTarget:frame});
+  }
+  function tick() {
+    assert.equal(timers.size, 1);
+    const [[fn, delay]] = timers;
+    timers.delete(fn);
+    fn();
+    return delay;
+  }
+  return { ...module, tree, frame, navigate, timers, tick, reloads };
+}
+
+const unavailable = 'NaiLink 服务暂时不可用，请重试或查看运行日志。\n';
+const preparing = 'NaiLink 尚未就绪，请重新启动服务。\n';
+
+test('cold boot retries only the panel document and retains the selected tab', () => {
+  for (const name of [panelModule, 'panel']) {
+    const m = bootFrame(name, 'advanced');
+    m.navigate(preparing);
+    assert.match(m.tree.textContent, /自动重试/);
+    assert.equal(m.frame.style.display, 'none');
+    const first = m.tick();
+    m.navigate(unavailable);
+    assert.ok(m.tick() > first);
+    m.navigate('<html>ready</html>', 'text/html');
+    assert.equal(m.timers.size, 0);
+    assert.equal(m.frame.style.display, 'block');
+    assert.doesNotMatch(m.tree.textContent, /自动重试/);
+    assert.deepEqual(m.reloads, Array(2).fill('/cgi-bin/daed-router/#/advanced'));
+    assert.deepEqual(m.calls, []);
+    assert.deepEqual(m.fetchCalls, []);
+  }
+});
+
+test('the panel never retries login, unrelated text, other URLs, detached or replaced documents', () => {
+  for (const args of [[unavailable, 'text/html'], ['{"code":"permission_denied"}','application/json'],
+    ['ordinary error'], [unavailable,'text/plain','/another/'], [null]]) {
+    const m = bootFrame();
+    m.navigate(unavailable);
+    m.navigate(...args);
+    assert.equal(m.timers.size, 0);
+    assert.deepEqual(m.reloads, []);
+  }
+  for (const change of [frame => {frame.isConnected=false;}, frame => {frame.contentDocument={};}]) {
+    const m = bootFrame();
+    m.navigate(unavailable);
+    change(m.frame);
+    m.tick();
+    assert.deepEqual(m.reloads, []);
+  }
+});
+
+test('persistent unavailability stops, offers manual recovery and keeps native logs accessible', () => {
+  const m = bootFrame();
+  m.navigate('NaiLink 服务尚未就绪。\n');
+  let elapsed = 0;
+  while (m.timers.size && m.reloads.length < 15) {
+    elapsed += m.tick();
+    m.navigate(unavailable);
+  }
+  assert.ok(elapsed >= 30000 && elapsed <= 60000);
+  assert.equal(m.timers.size, 0);
+  assert.match(m.tree.textContent, /运行日志/);
+  const attempts = m.reloads.length;
+  elements(m.tree, 'button')[0].attrs.click();
+  assert.equal(m.reloads.length, attempts + 1);
+  m.navigate('ready', 'text/html');
+  assert.equal(m.timers.size, 0);
+  assert.deepEqual(m.calls, []);
+  const logs = bootFrame(panelModule, 'logs');
+  logs.navigate(unavailable);
+  assert.equal(logs.timers.size, 0);
+  assert.equal(elements(logs.tree,'pre').length, 1);
 });
 
 test('stopped services and expired sessions never embed a bypass URL', () => {

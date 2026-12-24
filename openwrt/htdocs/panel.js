@@ -9,7 +9,6 @@
 // Keep a distinct module URL from the pre-gateway dashboard cached by LuCI.
 var status = rpc.declare({ object: 'daed-router', method: 'status', expect: {}, raise: true })
 var action = rpc.declare({ object: 'daed-router', method: 'action', params: ['action'], expect: {} })
-var panel = '/cgi-bin/daed-router/'
 
 return view.extend({
   handleSave: null,
@@ -69,11 +68,6 @@ return view.extend({
         E('p', {}, '启动失败时可查看“运行日志”。'),
       ])
     if (!data.authorized) return E('div', {}, [community.render(), access.render()])
-    return E('iframe', {
-      src: panel + (route[0] ? '#/' + route[0] : ''),
-      title: 'NaiLink ' + route[1],
-      style:
-        'display:block;width:100%;height:calc(100vh - 160px);height:calc(100dvh - 160px);min-height:160px;border:0',
-    })
+    return access.renderPanel(route)
   },
 })

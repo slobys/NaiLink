@@ -528,11 +528,29 @@ fi
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue((self.root / "tmp/daemon-running").exists())
-        self.assertTrue((self.root / "tmp/autostart").exists())
+        self.assertFalse((self.root / "tmp/autostart").exists())
         self.use_apk()
         result = self.install("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("aarch64 / apk / aarch64_cortex-a53", result.stdout)
+
+    def test_fresh_apk_clears_package_boot_link_but_starts_this_session(self):
+        self.use_apk()
+        # OpenWrt's package hook can create the init link before setup finishes.
+        with (self.root / "fixtures/install").open("a") as script:
+            script.write("\n/etc/init.d/daed enable\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((self.root / "tmp/daemon-running").exists())
+        self.assertFalse((self.root / "tmp/autostart").exists())
+
+    def test_upgrade_preserves_explicit_boot_choice_while_stopped(self):
+        self.managed(False)
+        self.run_router("/etc/init.d/daed", "enable")
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((self.root / "tmp/autostart").exists())
+        self.assertFalse((self.root / "tmp/daemon-running").exists())
 
     def test_old_apk_format_is_rejected_before_changes(self):
         self.use_apk()

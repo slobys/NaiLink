@@ -2,6 +2,22 @@
 'require baseclass'
 'require rpc'
 
+var panelPath = '/cgi-bin/daed-router/'
+var retrySeconds = [1, 2, 3, 5, 8, 10, 10, 10, 10]
+
+// iframe load fires for HTTP errors too, without exposing the status. Only
+// retry our gateway's plain-text startup responses, never a running app.
+function panelStarting(doc) {
+  if (!doc || doc.contentType !== 'text/plain' || doc.location.pathname !== panelPath || !doc.body) return false
+  return (
+    [
+      'NaiLink 服务暂时不可用，请重试或查看运行日志。',
+      'NaiLink 尚未就绪，请重新启动服务。',
+      'NaiLink 服务尚未就绪。',
+    ].indexOf(doc.body.textContent.trim()) !== -1
+  )
+}
+
 var messages = {
   session_expired: ['LuCI 登录已失效', '请退出路由器后台并重新登录，再打开 NaiLink。'],
   session_missing: ['没有取得有效的 LuCI 会话', '请重新加载后台；仍失败时，当前固件的 LuCI 会话接口可能不兼容。'],
@@ -42,7 +58,7 @@ return baseclass.extend({
     var timer = setTimeout(function () {
       controller.abort()
     }, 15000)
-    return fetch('/cgi-bin/daed-router/session', {
+    return fetch(panelPath + 'session', {
       method: 'POST',
       credentials: 'same-origin',
       redirect: 'error',
@@ -84,6 +100,63 @@ return baseclass.extend({
         clearTimeout(timer)
         return result
       })
+  },
+  renderPanel: function (route, logFallback) {
+    var attempt = 0
+    var timer
+    var notice
+    var frame = E('iframe', {
+      src: panelPath + (route[0] ? '#/' + route[0] : ''),
+      title: 'NaiLink ' + route[1],
+      style:
+        'display:block;width:100%;height:calc(100vh - 160px);height:calc(100dvh - 160px);min-height:160px;border:0',
+      load: function () {
+        clearTimeout(timer)
+        var doc = frame.contentDocument
+        if (!panelStarting(doc)) {
+          attempt = 0
+          if (notice) notice.remove()
+          notice = null
+          frame.style.display = 'block'
+          return
+        }
+        if (logFallback) {
+          frame.replaceWith(logFallback())
+          return
+        }
+        if (!notice) {
+          frame.style.display = 'none'
+          notice = E('div', { role: 'status', 'aria-live': 'polite' })
+          frame.before(notice)
+        }
+        function retry() {
+          if (frame.isConnected && frame.contentDocument === doc) frame.contentWindow.location.reload()
+        }
+        if (attempt < retrySeconds.length) {
+          if (!attempt) notice.textContent = '正在等待 NaiLink 服务就绪，面板会自动重试。'
+          timer = setTimeout(retry, retrySeconds[attempt++] * 1000)
+          return
+        }
+        notice.replaceChildren(
+          E('p', {}, 'NaiLink 服务仍不可用，请重试或查看运行日志。'),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-action',
+              style: 'min-height:44px',
+              click: function () {
+                attempt = 0
+                notice.textContent = '正在重新连接 NaiLink…'
+                retry()
+              },
+            },
+            '重试',
+          ),
+        )
+      },
+    })
+    return frame
   },
   render: function (issue) {
     issue = issue || { code: 'session_expired' }

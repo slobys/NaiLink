@@ -7,7 +7,7 @@ set -eu
 umask 077
 
 REPOSITORY=slobys/NaiLink
-release=openwrt-v0.6.94
+release=openwrt-v0.6.95
 asset_dir=''
 local_cores=0
 local_core_archive=''
@@ -1128,9 +1128,14 @@ if [ -n "$first_core" ]; then
 	rm -f "$first_core_marker"
 fi
 if [ "$managed" = 0 ]; then
+	# Start the panel for this session only. Package hooks can create a boot
+	# link, so clear it before allowing the service to run.
+	/etc/init.d/daed disable || fail '无法关闭 NaiLink 开机自启，请检查服务启动项。'
+	if /etc/init.d/daed enabled >/dev/null 2>&1; then
+		fail 'NaiLink 开机启动项仍然存在，请检查服务启动项。'
+	fi
 	uci set daed.main.enabled=1
 	uci commit daed
-	/etc/init.d/daed enable
 	was_running=1
 elif [ "$was_autostart" = 1 ]; then
 	/etc/init.d/daed enable
@@ -1167,6 +1172,7 @@ if [ "$was_running" = 1 ]; then
 	fi
 fi
 stopped=0
+[ "$managed" != 0 ] || printf 'NaiLink: 已关闭开机自启。下次重启后，请在 LuCI 的“服务 → NaiLink”中点击“启动服务”。\n'
 printf 'NaiLink: Installed. Refresh LuCI and open Services > NaiLink. Management readiness does not prove LAN proxy traffic.\n'
 [ -z "$backup" ] || printf 'NaiLink: Configuration backup (contains secrets): %s\n' "$backup"
 [ -z "$rules_archive" ] || printf 'NaiLink: Managed rule backup: %s (reference: %s.rules)\n' "$rules_archive" "$backup"
