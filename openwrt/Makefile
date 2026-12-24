@@ -69,7 +69,10 @@ define Package/daed-router/install
 	# recoverable offline, including a same-version install skipped by opkg.
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/luci-proxy $(1)/usr/libexec/daed/luci-proxy.bin
 	$(LN) luci-proxy.bin $(1)/usr/libexec/daed/luci-proxy
-	sha256sum $(PKG_BUILD_DIR)/luci-proxy | cut -d ' ' -f1 > $(1)/usr/share/daed-router/luci-proxy.sha256
+	# Hash the on-device bytes. The SDK runs rstrip on the package tree
+	# after install, so apply the same operation to the gateway first.
+	$(RSTRIP) $(1)/usr/libexec/daed/luci-proxy.bin
+	sha256sum $(1)/usr/libexec/daed/luci-proxy.bin | cut -d ' ' -f1 > $(1)/usr/share/daed-router/luci-proxy.sha256
 	chmod 0644 $(1)/usr/share/daed-router/luci-proxy.sha256
 	$(INSTALL_BIN) ./files/gateway-check $(1)/usr/libexec/daed/gateway-check
 	$(INSTALL_BIN) ./files/repair-gateway $(1)/usr/libexec/daed/repair-gateway
