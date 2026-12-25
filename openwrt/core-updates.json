@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "release": "nailink-cores-20261224-51548015895",
+  "release": "nailink-cores-20261225-51749638305",
   "engines": {
     "sing-box": {
       "version": "1.14.11-nailink.1",
@@ -18,17 +18,17 @@
       }
     },
     "mihomo": {
-      "version": "1.19.35-nailink.1",
+      "version": "1.19.36-nailink.1",
       "min_adapter": 9,
       "max_adapter": 9,
       "assets": {
         "amd64": {
-          "archive": "nailink-mihomo-1.19.35-nailink.1-x86_64.tar.gz",
-          "sha256": "f8aebf8f20257c284bb8a2d11e467dd5b120cfb2c08c7b39791278860c3c4f59"
+          "archive": "nailink-mihomo-1.19.36-nailink.1-x86_64.tar.gz",
+          "sha256": "16c1da102ba43f3e95625edd762e4117b2746947efcaca157ca9cb0097ae423e"
         },
         "arm64": {
-          "archive": "nailink-mihomo-1.19.35-nailink.1-arm64.tar.gz",
-          "sha256": "e2593661df07993d2ab816b65247cd9a4ab2b2cef030e1755f2da40905e194cb"
+          "archive": "nailink-mihomo-1.19.36-nailink.1-arm64.tar.gz",
+          "sha256": "2da7cf42810892b304f9b232d3b3faa7de3d1d8e1957fa29a4ead13c93d0033a"
         }
       }
     }

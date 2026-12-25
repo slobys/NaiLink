@@ -7,10 +7,10 @@
     "source_sha256": "1d28fdc10a4145876fb20f10f95b9294aaaa76ba17bec76d419731286f4f8f64"
   },
   "mihomo": {
-    "version": "1.19.35-nailink.1",
-    "upstream": "1.19.35",
-    "commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
-    "source_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
-    "source_sha256": "d30a404516000f336457e2e06af3b810b9296795e8ec5ff108da38fbb18b5715"
+    "version": "1.19.36-nailink.1",
+    "upstream": "1.19.36",
+    "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
+    "source_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
+    "source_sha256": "b7a7576aae4317ede2e4fb1f211fe785aa79295a3fc4ea81f764a48b62201889"
   }
 }
