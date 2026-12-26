@@ -4,6 +4,9 @@
 
 var panelPath = '/cgi-bin/daed-router/'
 var retrySeconds = [1, 2, 3, 5, 8, 10, 10, 10, 10]
+// While the daemon maps its executable, don't let one late 502 cost the
+// user a further 8–10 seconds. Retain a bounded backoff for genuine faults.
+var frameRetrySeconds = [1, 2, 2, 2, 2, 2, 2, 3, 4, 5, 6, 8, 10, 10]
 
 // iframe load fires for HTTP errors too, without exposing the status. Only
 // retry our gateway's plain-text startup responses, never a running app.
@@ -101,6 +104,31 @@ return baseclass.extend({
         return result
       })
   },
+  // LuCI can start before the service is registered. Read status only,
+  // then let the same view handle maintenance, authorization and errors.
+  waitForBoot: function (view, data, fallback) {
+    var attempt = data.bootAttempt || 0
+    // An interrupted status request cannot tell us whether boot is pending.
+    // Allow two reads before showing the original diagnostic. Never retry auth errors.
+    var missed = data.statusMisses || 0
+    var retryStatus = data.issue && data.issue.code === 'rpc_error' && missed < 2
+    if (attempt >= retrySeconds.length || (data.issue ? !retryStatus : !data.boot_pending)) return fallback
+    var notice = E(
+      'div',
+      { role: 'status', 'aria-live': 'polite' },
+      retryStatus ? '正在重新读取 NaiLink 服务状态…' : '正在等待 NaiLink 管理服务启动，面板会自动打开。',
+    )
+    setTimeout(function () {
+      if (!notice.isConnected) return
+      return view.load().then(function (next) {
+        if (!notice.isConnected) return
+        next.bootAttempt = attempt + 1
+        next.statusMisses = retryStatus ? missed + 1 : 0
+        notice.replaceWith(view.render(next))
+      })
+    }, retrySeconds[attempt] * 1000)
+    return notice
+  },
   renderPanel: function (route, logFallback) {
     var attempt = 0
     var timer
@@ -132,9 +160,9 @@ return baseclass.extend({
         function retry() {
           if (frame.isConnected && frame.contentDocument === doc) frame.contentWindow.location.reload()
         }
-        if (attempt < retrySeconds.length) {
+        if (attempt < frameRetrySeconds.length) {
           if (!attempt) notice.textContent = '正在等待 NaiLink 服务就绪，面板会自动重试。'
-          timer = setTimeout(retry, retrySeconds[attempt++] * 1000)
+          timer = setTimeout(retry, frameRetrySeconds[attempt++] * 1000)
           return
         }
         notice.replaceChildren(

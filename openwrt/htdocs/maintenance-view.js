@@ -4,14 +4,21 @@
 'require poll'
 'require dom'
 
-var read = rpc.declare({ object: 'daed-router', method: 'maintenance', expect: {}, raise: true, reject: true })
+var read = rpc.declare({
+  object: 'daed-router',
+  method: 'maintenance',
+  params: ['scope'],
+  expect: {},
+  raise: true,
+  reject: true,
+})
 function active(data) {
   return (
     data && data.job && data.job.action === 'update' && (data.job.state === 'queued' || data.job.state === 'running')
   )
 }
 function load() {
-  return read()
+  return read('overview')
     .then(function (data) {
       return data && data.success === true ? data : null
     })

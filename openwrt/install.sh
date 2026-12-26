@@ -7,7 +7,7 @@ set -eu
 umask 077
 
 REPOSITORY=slobys/NaiLink
-release=openwrt-v0.6.97
+release=openwrt-v0.6.98
 asset_dir=''
 local_cores=0
 local_core_archive=''
@@ -1124,8 +1124,18 @@ fi
 if [ "$action" = reinstall ]; then uninstall_daed; stopped=1; fi
 was_running=0
 was_autostart=0
+boot_after_install=1
 if [ "$managed" = 1 ]; then
 	/etc/init.d/daed enabled >/dev/null 2>&1 && was_autostart=1
+	# Keep the original value for rollback. Only these releases disabled the
+	# boot link on every fresh install while leaving the service enabled.
+	boot_after_install=$was_autostart
+	case "$previous_version" in
+	0.6.9[567]-*)
+		if [ "$(uci -q get daed.main.enabled)" = 1 ] && version_at_least "$version" "${previous_version%-*}"; then
+			boot_after_install=1
+		fi ;;
+	esac
 	if pidof daed >/dev/null 2>&1; then was_running=1; fi
 	recoverable=1
 	stopped=1
@@ -1186,20 +1196,19 @@ if [ -n "$first_core" ]; then
 	fi
 	rm -f "$first_core_marker"
 fi
-if [ "$managed" = 0 ]; then
-	# Start the panel for this session only. Package hooks can create a boot
-	# link, so clear it before allowing the service to run.
-	/etc/init.d/daed disable || fail '无法关闭 NaiLink 开机自启，请检查服务启动项。'
-	if /etc/init.d/daed enabled >/dev/null 2>&1; then
-		fail 'NaiLink 开机启动项仍然存在，请检查服务启动项。'
+# The init link controls the management service only. The daemon restores
+# the saved proxy state itself, including a user-requested stop.
+if [ "$boot_after_install" = 1 ]; then
+	if ! /etc/init.d/daed enable || ! /etc/init.d/daed enabled >/dev/null 2>&1; then
+		fail '无法设置 NaiLink 管理服务开机启动项，请检查 /etc/rc.d。'
 	fi
+else
+	/etc/init.d/daed disable
+fi
+if [ "$managed" = 0 ]; then
 	uci set daed.main.enabled=1
 	uci commit daed
 	was_running=1
-elif [ "$was_autostart" = 1 ]; then
-	/etc/init.d/daed enable
-else
-	/etc/init.d/daed disable
 fi
 /etc/init.d/rpcd reload
 if [ "$was_running" = 1 ]; then
@@ -1231,7 +1240,9 @@ if [ "$was_running" = 1 ]; then
 	fi
 fi
 stopped=0
-[ "$managed" != 0 ] || printf 'NaiLink: 已关闭开机自启。下次重启后，请在 LuCI 的“服务 → NaiLink”中点击“启动服务”。\n'
+if [ "$boot_after_install" = 1 ] && [ "$was_autostart" = 0 ]; then
+	printf 'NaiLink: 管理服务已设为开机自启。重启后沿用上次保存的代理开关状态。\n'
+fi
 printf 'NaiLink: Installed. Refresh LuCI and open Services > NaiLink. Management readiness does not prove LAN proxy traffic.\n'
 [ -z "$backup" ] || printf 'NaiLink: Configuration backup (contains secrets): %s\n' "$backup"
 [ -z "$rules_archive" ] || printf 'NaiLink: Managed rule backup: %s (reference: %s.rules)\n' "$rules_archive" "$backup"

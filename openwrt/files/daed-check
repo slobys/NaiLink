@@ -229,6 +229,15 @@ json_add_boolean enabled "$enabled"
 boot=0
 /etc/init.d/daed enabled >/dev/null 2>&1 && boot=1
 json_add_boolean autostart "$boot"
+# LuCI may be ready before procd reaches S99. Do not hide a stopped
+# service behind a startup message during normal operation.
+boot_pending=0
+if [ "$boot" = 1 ] && [ "$enabled" = 1 ] && [ "$compatible" = 1 ] && [ "$running" = 0 ] && [ -r /proc/uptime ]; then
+	if read -r uptime _idle < /proc/uptime && [ "${uptime%%.*}" -lt 120 ] 2>/dev/null; then
+		boot_pending=1
+	fi
+fi
+json_add_boolean boot_pending "$boot_pending"
 version=$(cat /usr/share/daed-router/version 2>/dev/null) || version=uninstalled
 json_add_string version "$version"
 json_dump

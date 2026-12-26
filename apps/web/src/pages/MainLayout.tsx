@@ -1,12 +1,13 @@
 import type { RouterMenuHost } from '~/utils/router-menu'
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { Outlet, useNavigate } from 'react-router-dom'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { HeaderWithActions } from '~/components/Header'
 import { RouterHeader } from '~/components/RouterHeader'
 import { QUERY_KEY_GENERAL } from '~/constants'
+import { useRouterMaintenanceQuery } from '~/hooks/useRouterMaintenance'
 import { useInitialize } from '~/initialize'
 import { isMockMode } from '~/mocks'
 import { endpointURLAtom, tokenAtom } from '~/store'
@@ -16,14 +17,27 @@ import { bindRouterNavigation } from '~/utils/router-navigation'
 
 export function MainLayout() {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const token = useStore(tokenAtom)
   const endpointURL = useStore(endpointURLAtom)
   const initialize = useInitialize()
   const queries = useQueryClient()
   const [ready, setReady] = useState(!routerMode)
   const [error, setError] = useState('')
+  const maintenance = useRouterMaintenanceQuery(routerMode && !isMockMode())
+  const checking = routerMode && !isMockMode() && maintenance.isPending
+  const restoring = !!maintenance.data?.restoring
+  const wasRestoring = useRef(false)
 
   useEffect(() => {
+    if (checking) return
+    if (wasRestoring.current && !restoring) {
+      // The saved running flag can change if the actual reload fails.
+      void queries.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'router-maintenance' })
+    }
+    wasRestoring.current = restoring
+    if (routerMode && ready) return
+    let active = true
     async function prepare() {
       if (
         routerMode &&
@@ -31,12 +45,18 @@ export function MainLayout() {
         (await refreshStaleRouterMenu(window.parent as unknown as RouterMenuHost))
       )
         return
-      await initialize()
-      setReady(true)
+      if (!active) return
+      const initialized = await initialize(restoring)
+      if (active && initialized !== false) setReady(true)
     }
-    prepare().catch(() => setError('面板初始化失败，请刷新页面或查看运行日志。'))
+    prepare().catch(() => {
+      if (active && !restoring) setError('面板初始化失败，请刷新页面或查看运行日志。')
+    })
+    return () => {
+      active = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [checking, restoring])
 
   useEffect(() => {
     // Skip authentication check in mock mode
@@ -66,7 +86,7 @@ export function MainLayout() {
   return (
     <div className={`flex min-h-dvh flex-col ${routerMode ? 'router-panel bg-background' : 'bg-pattern'}`}>
       {routerMode ? <RouterHeader /> : <HeaderWithActions />}
-      <main className="flex-1">
+      <main className="flex-1" inert={restoring && pathname !== '/logs'}>
         <div
           className={`container mx-auto max-w-[1400px] px-4 lg:px-8 ${routerMode ? 'py-4 lg:py-5' : 'py-6 lg:py-7'}`}
         >

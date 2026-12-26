@@ -22,6 +22,7 @@ func TestFixedConfigurationRestoreStatus(t *testing.T) {
 		reloadError                        error
 		wantReload, wantRunning, wantError bool
 	}{
+		{"stopped-valid", false, 1, nil, false, false, false},
 		{"stopped-invalid", false, 2, nil, false, false, false},
 		{"running-invalid", true, 2, nil, false, false, true},
 		{"running-valid", true, 1, nil, true, true, false},
@@ -62,7 +63,7 @@ func TestFixedConfigurationRestoreStatus(t *testing.T) {
 			select {
 			case message := <-dae.ChReloadConfigs:
 				if !tc.wantReload {
-					t.Error("invalid configuration sent to core")
+					t.Error("unexpected configuration sent to core")
 				}
 				if message.Config == dae.EmptyConfig || len(message.Config.Node) != tc.members || len(message.Config.Group) != 1 || message.Config.Group[0].Name != "proxy" {
 					t.Fatal("startup did not compile the current selected configuration")

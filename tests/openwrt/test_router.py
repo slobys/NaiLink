@@ -52,6 +52,10 @@ class RouterTests(unittest.TestCase):
             ignore=lambda directory, names: names if Path(directory) == self.base / "dev" else [],
         )
         (self.root / "tmp").mkdir(exist_ok=True)
+        # The simulated managers below own the package database and CPU.
+        # Do not let the base image's native apk win PATH or override the fixture.
+        (self.root / "usr/bin/apk").unlink(missing_ok=True)
+        (self.root / "etc/apk/arch").unlink(missing_ok=True)
         self.write("/dev/null", "")
         self.write("/www/luci-static/resources/luci.js", "// fixture\n")
         self.write("/etc/openwrt_release", "DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='test'\n")
@@ -544,13 +548,14 @@ fi
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue((self.root / "tmp/daemon-running").exists())
-        self.assertFalse((self.root / "tmp/autostart").exists())
+        self.assertTrue((self.root / "tmp/autostart").exists())
+        self.assertIn("管理服务已设为开机自启", result.stdout)
         self.use_apk()
         result = self.install("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("aarch64 / apk / aarch64_cortex-a53", result.stdout)
 
-    def test_fresh_apk_clears_package_boot_link_but_starts_this_session(self):
+    def test_fresh_apk_keeps_package_boot_link_and_starts_this_session(self):
         self.use_apk()
         # OpenWrt's package hook can create the init link before setup finishes.
         with (self.root / "fixtures/install").open("a") as script:
@@ -558,7 +563,58 @@ fi
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue((self.root / "tmp/daemon-running").exists())
+        self.assertTrue((self.root / "tmp/autostart").exists())
+        self.assertEqual(self.run_router("uci", "get", "daed.main.enabled").stdout.strip(), "1")
+
+    def test_fresh_install_does_not_report_success_without_boot_link(self):
+        init = self.root / "fixtures/daed-init"
+        init.write_text(init.read_text().replace("enable) touch /tmp/autostart", "enable) :"))
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("开机启动项", result.stderr)
+        self.assertNotIn("NaiLink: Installed.", result.stdout)
+
+    def test_pending_boot_is_limited_to_enabled_service_during_startup(self):
+        self.managed(running=False)
+        self.write("/proc/uptime", "23.34 123.45\n")
+        self.assertFalse(json.loads(self.check().stdout)["boot_pending"])
+        self.run_router("/etc/init.d/daed", "enable")
+        self.assertTrue(json.loads(self.check().stdout)["boot_pending"])
+        self.write("/proc/uptime", "120.00 567.89\n")
+        self.assertFalse(json.loads(self.check().stdout)["boot_pending"])
+        self.write("/proc/uptime", "33.21 134.56\n")
+        self.run_router("/etc/init.d/daed", "start")
+        self.assertFalse(json.loads(self.check().stdout)["boot_pending"])
+        self.run_router("/etc/init.d/daed", "stop")
+        self.run_router("uci", "set", "daed.main.enabled=0")
+        self.assertFalse(json.loads(self.check().stdout)["boot_pending"])
+
+    def test_migrate_legacy_session_only_install(self):
+        self.assets(version="0.6.97")
+        self.managed()
+        self.write("/usr/share/daed-router/version", "0.6.97-1\n")
+        self.assets(version="0.6.98")
+        config = self.root / "etc/config/daed"
+        before = config.read_bytes()
+        db = self.write("/etc/daed/wing.db", "saved proxy stopped")
+        result = self.install("--update-only", "--release", "openwrt-v0.6.98")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "tmp/autostart").exists())
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(db.read_text(), "saved proxy stopped")
+
+    def test_upgrade_respects_explicitly_disabled_service(self):
+        self.assets(version="0.6.96")
+        self.managed(False)
+        self.write("/usr/share/daed-router/version", "0.6.96-1\n")
+        self.assets(version="0.6.98")
+        self.run_router("uci", "set", "daed.main.enabled=0")
+        self.run_router("uci", "commit", "daed")
+        result = self.install("--update-only", "--release", "openwrt-v0.6.98")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / "tmp/autostart").exists())
+        self.assertFalse((self.root / "tmp/daemon-running").exists())
+        self.assertEqual(self.run_router("uci", "get", "daed.main.enabled").stdout.strip(), "0")
 
     def test_upgrade_preserves_explicit_boot_choice_while_stopped(self):
         self.managed(False)

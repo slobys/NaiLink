@@ -73,6 +73,26 @@ func TestCoreUpdateCatalogBindings(t *testing.T) {
 	}
 }
 
+func TestRestorationBlocksMaintenanceButNotReads(t *testing.T) {
+	m := maintenanceFixture(t)
+	lock, err := routercore.RestoreLock(m.configDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cachedVersionsOnly = true
+	if s := m.status(); !s.Success || !s.Restoring {
+		t.Fatal("missing read-only status")
+	}
+	for _, action := range []string{"config_stop", "config_apply", "core_switch_dae"} {
+		if s := m.start(action); s.Code != "busy" || s.Job != nil {
+			t.Fatal("accepted action during restore", action, s)
+		}
+	}
+	lock.Close()
+	if m.status().Restoring || !m.start("config_stop").Success {
+		t.Fatal("actions did not recover")
+	}
+}
 func TestCoreStatusReusesOnlyUnchangedVerifiedVersion(t *testing.T) {
 	m := maintenanceFixture(t)
 	m.coreBinary = filepath.Join(coreUpdatePrivateDir(t), "sing-box")
@@ -88,12 +108,20 @@ func TestCoreStatusReusesOnlyUnchangedVerifiedVersion(t *testing.T) {
 		calls++
 		return []byte("sing-box version " + routercore.SingBoxVersion + "\n"), nil
 	}
+	overview := *m
+	overview.cachedVersionsOnly = true
+	if got := overview.status().Cores.Engines["sing-box"]; !got.Installed || got.Version != "" || calls != 0 {
+		t.Fatalf("cold overview probed a binary or claimed a version: %+v, calls=%d", got, calls)
+	}
 	for range 4 {
 		// A fresh helper must see the same result without a per-process cache.
 		other := *m
 		if got := other.coreStatus().Engines["sing-box"].Version; got != routercore.SingBoxVersion {
 			t.Fatal(got)
 		}
+	}
+	if got := overview.status().Cores.Engines["sing-box"].Version; got != routercore.SingBoxVersion {
+		t.Fatal("overview missed a verified version", got)
 	}
 	if calls != 1 {
 		t.Fatalf("polled version %d times", calls)
@@ -103,6 +131,9 @@ func TestCoreStatusReusesOnlyUnchangedVerifiedVersion(t *testing.T) {
 	}
 	if err := os.Chtimes(m.coreBinary, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
+	}
+	if got := overview.status().Cores.Engines["sing-box"].Version; got != "" || calls != 1 {
+		t.Fatal("overview reused or probed a replacement", got, calls)
 	}
 	_ = m.reportedCoreVersion("sing-box", m.coreBinary)
 	if calls != 2 {

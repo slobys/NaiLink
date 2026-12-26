@@ -3,7 +3,7 @@ import {
   checkGeodataVersion,
   jobActive,
   maintenanceAccessExpired,
-  readMaintenance,
+  readMaintenanceOverview,
   startMaintenance,
 } from '~/utils/router-maintenance'
 
@@ -22,15 +22,18 @@ export function useRouterMaintenanceQuery(enabled = true) {
   return useQuery({
     queryKey: ['router-maintenance'],
     enabled,
-    queryFn: readMaintenance,
+    queryFn: readMaintenanceOverview,
     staleTime: 30000,
     retry: false,
     refetchInterval: (query) =>
       !maintenanceAccessExpired(query.state.error) &&
-      (jobActive(query.state.data?.job) ||
+      (query.state.data?.restoring ||
+        jobActive(query.state.data?.job) ||
         query.state.data?.cores?.phase === 'switching' ||
         query.state.data?.job?.code === 'apply_unconfirmed')
-        ? 2000
+        ? query.state.data?.restoring
+          ? 1000
+          : 2000
         : false,
   })
 }
@@ -50,6 +53,7 @@ export function useRouterMaintenance() {
     mutation,
     busy:
       mutation.isPending ||
+      !!query.data?.restoring ||
       jobActive(query.data?.job) ||
       query.data?.cores?.phase === 'switching' ||
       query.data?.job?.code === 'apply_unconfirmed',

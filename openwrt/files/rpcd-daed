@@ -5,7 +5,7 @@ set -e
 
 case "${1:-}" in
 list)
-	printf '%s\n' '{"status":{},"logs":{},"maintenance":{"check_geodata":""},"maintain":{"action":"","request_id":""},"action":{"action":""}}'
+	printf '%s\n' '{"status":{},"logs":{},"maintenance":{"check_geodata":"","scope":""},"maintain":{"action":"","request_id":""},"action":{"action":""}}'
 	;;
 call)
 	case "${2:-}" in
@@ -14,8 +14,10 @@ call)
 		input=''; read -r input || :
 		json_load "${input:-\{\}}" || exit 1
 		check_geodata=''; json_get_var check_geodata check_geodata || :
-		case "$check_geodata" in
-		1) /usr/libexec/daed/luci-proxy --maintenance geodata_check ;;
+		scope=''; json_get_var scope scope || :
+		case "$check_geodata:$scope" in
+		1:*) /usr/libexec/daed/luci-proxy --maintenance geodata_check ;;
+		:overview|0:overview) /usr/libexec/daed/luci-proxy --maintenance overview ;;
 		*) /usr/libexec/daed/luci-proxy --maintenance status ;; esac
 		;;
 	maintain)

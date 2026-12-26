@@ -61,6 +61,7 @@ export interface MaintenanceJob {
 }
 export interface MaintenanceStatus {
   success: boolean
+  restoring?: boolean
   code?: string
   current: string
   latest?: { version: string; tag: string; checked: number }
@@ -279,7 +280,15 @@ async function maintenanceRPC(
       object: 'daed-router',
       method,
       params:
-        method === 'maintain' ? (requestID ? ['action', 'request_id'] : ['action']) : action ? ['check_geodata'] : [],
+        method === 'maintain'
+          ? requestID
+            ? ['action', 'request_id']
+            : ['action']
+          : action === 'overview'
+            ? ['scope']
+            : action
+              ? ['check_geodata']
+              : [],
       expect: {},
       raise: true,
       reject: true,
@@ -301,6 +310,7 @@ async function maintenanceRPC(
   return result
 }
 export const readMaintenance = () => maintenanceRPC('maintenance')
+export const readMaintenanceOverview = () => maintenanceRPC('maintenance', 'overview')
 export const checkGeodataVersion = async () => {
   const result = await maintenanceRPC('maintenance', '1')
   if (!result.geodata_check) throw new Error('规则版本检查接口尚未就绪，请刷新后台后重试。')

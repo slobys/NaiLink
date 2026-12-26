@@ -62,6 +62,23 @@ esac''')
         case.script('/bin/sleep', ':')
         return case, before
 
+    def test_failed_boot_migration_restores_previous_boot_choice(self):
+        case, before = self.make_router("http_failed")
+        case.write("/usr/share/daed-router/version", "0.6.97-1\n")
+        case.assets(version="0.6.97")
+        shutil.copyfile(case.root / "assets/manifest.tsv", case.root / "assets/rollback/manifest.tsv")
+        case.assets(version="0.6.98")
+        fault = case.root / "fixtures/update-fault"
+        fault.write_text(fault.read_text().replace("0.1.0-1", "0.6.97-1").replace("0.2.0-1", "0.6.98-1"))
+        result = case.install("--install", "--update-only", "--release", "openwrt-v0.6.98")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("previous installation and service state restored", result.stderr)
+        calls = (case.root / "tmp/service-calls").read_text().splitlines()
+        self.assertLess(calls.index("enable"), calls.index("disable"))
+        self.assertFalse((case.root / "tmp/autostart").exists())
+        self.assertTrue((case.root / "tmp/daemon-running").exists())
+        self.assertEqual((case.root / "etc/config/daed").read_bytes(), before)
+
     def test_online_upgrade_repairs_gateway_before_restarting(self):
         for fmt in ("ipk", "apk"):
             case, before = self.make_router("gateway_missing", fmt)

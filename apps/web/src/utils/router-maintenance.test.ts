@@ -9,6 +9,7 @@ import {
   maintenanceAccessExpired,
   newerVersion,
   readMaintenance,
+  readMaintenanceOverview,
   releaseCheckExpired,
   updateTargetInstalled,
 } from './router-maintenance'
@@ -38,6 +39,9 @@ describe('maintenance state', () => {
         expect.objectContaining({ object: 'daed-router', method: 'maintenance', params: ['check_geodata'] }),
       )
       expect(invoke).toHaveBeenLastCalledWith('1')
+      await readMaintenanceOverview()
+      expect(declare).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'maintenance', params: ['scope'] }))
+      expect(invoke).toHaveBeenLastCalledWith('overview')
       await readMaintenance()
       expect(declare).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'maintenance', params: [] }))
       expect(invoke).toHaveBeenLastCalledWith()

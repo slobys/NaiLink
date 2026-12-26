@@ -511,6 +511,45 @@ def router_bootstrap(text):
     return text
 
 
+def router_domain_capacity(text):
+    text = text.replace('\t"runtime"\n', '\t"runtime"\n\t"slices"\n', 1)
+    return text.replace('nextPattern:', '''\t// A suffix creates at most two trie keys. Avoid copying the growing
+	// pointer slice under the GC write barrier for large geosite groups.
+	switch typ {
+	case consts.RoutingDomainKey_Full:
+		n.toBuildTrie[bitIndex] = slices.Grow(n.toBuildTrie[bitIndex], len(patterns))
+	case consts.RoutingDomainKey_Suffix:
+		n.toBuildTrie[bitIndex] = slices.Grow(n.toBuildTrie[bitIndex], 2*len(patterns))
+	}
+nextPattern:''', 1)
+
+
+def router_trie_queue(text):
+    text = text.replace('\t"sort"', '\t"slices"\n\t"sort"', 1)
+    text = text.replace('\t"github.com/daeuniverse/dae/common"\n', '', 1)
+    text = text.replace('keys = common.Deduplicate(keys)\n\tsort.Strings(keys)', '''keys = slices.Clone(keys)
+	sort.Strings(keys)
+	keys = slices.Compact(keys)
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("empty trie")
+	}''', 1)
+    # Each queued range contains at least one key. After removing the parent,
+    # its children are disjoint from one another and every remaining range.
+    # Only the storage index wraps. Node numbers in the bitmaps never wrap.
+    text = text.replace('queue := []qElt{{0, len(keys), 0}}', '''// Pending ranges are nonempty and disjoint, so at most len(keys)
+	// slots are live even for a trie with millions of prefix nodes.
+	queue := make([]qElt, len(keys))
+	queue[0] = qElt{0, len(keys), 0}
+	nextID := 1''', 1)
+    text = text.replace('i < len(queue); i++ {\n\t\telt := queue[i]',
+                        'i < nextID; i++ {\n\t\telt := queue[i%len(queue)]', 1)
+    text = text.replace('queue = append(queue, qElt{frm, j, elt.col + 1})',
+                        'queue[nextID%len(queue)] = qElt{frm, j, elt.col + 1}\n\t\t\tnextID++', 1)
+    if 'queue[i%len(queue)]' not in text or 'nextID++' not in text:
+        raise ValueError('Review changed trie queue')
+    return text
+
+
 def router_udp_pool_test(text):
     begin = text.index('func TestDoUDPForwardDNSPoolSaturationFailsFast(')
     end = text.index('\nfunc ', begin)
@@ -658,6 +697,8 @@ func _fetchLinksContext(ctx context.Context, subscriptionLink string, transport 
         generated[name] = digest(data)
     # Keep latency fixes in the release source, without changing submodule pins.
     patches = {
+        "dae-core/pkg/trie/trie.go": ("cfb5433268b7a6bcceff011512b34fc08d155b7a78a475d4d8c69b1fc9e82472", router_trie_queue),
+        "dae-core/component/routing/domain_matcher/ahocorasick_slimtrie.go": ("fb3fb64d7281339a2f67951034e95b7e47a557fc9a6897691945a64e7e227ece", router_domain_capacity),
         "Makefile": ("2254205298ada7665179a0943f90db3b9067e76b66bbc41046f315d234aaab58", router_bundle),
         "dae-core/control/kern/tproxy.c": ("bf167e21a8ee8105a7662657b0eb578197e5044bbed28cfccd34b705b2f0ac4c", router_kernel_dns_health),
         "graphql/service/config/global/schema.go": ("59e3eaee0ef6afd910b2d960c89f11b6d5fa7a4d5112de0f51cb08898cf7c5e1", lambda value: value.replace('structField := t.Field(i)', 'structField := t.Field(i)\n\t\tif structField.Name == "NailinkNodeDNS" {\n\t\t\tcontinue\n\t\t}')),
@@ -913,6 +954,10 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
         ("dae/router_restart_state.go", "restart_state.go"),
         ("dae/router_restart_state_test.go", "restart_state_test.go"),
         ("cmd/router_readiness_http.go", "readiness_http.go"),
+        ("cmd/router_startup.go", "startup.go"),
+        ("cmd/router_startup_test.go", "startup_test.go"),
+        ("dae-core/component/routing/domain_matcher/router_domain_startup_test.go", "domain_startup_test.go"),
+        ("graphql/router_startup.go", "startup_schema.go"),
         ("cmd/router_readiness_http_test.go", "readiness_http_test.go"),
         ("dae-core/control/router_restart_core.go", "restart_core.go"),
         ("dae-core/control/router_restart_core_test.go", "restart_core_test.go"),
@@ -1020,6 +1065,17 @@ func routerSingleHopDialer(ctx context.Context, gOption *GlobalOption, iOption I
             subscription.UpdateAll(context.TODO())''', 1)
     if 'if dae.RouterCoreRecovered()' not in cmd_text:
         cmd_text = re.sub(r'(func restoreRunningState\(\) (?:error|\(err error\)) \{)', r'\1\n\tif dae.RouterCoreRecovered() { return nil }', cmd_text, count=1)
+    if 'beginRouterStartup(cfgDir, restoreRunningState)' not in cmd_text:
+        begin = cmd_text.index('// Reload with running state.')
+        end = cmd_text.index('// ListenAndServe GraphQL.', begin)
+        cmd_text = (cmd_text[:begin] + 'startup := beginRouterStartup(cfgDir, restoreRunningState)\n\n\t\t\t' +
+                    cmd_text[end:])
+        cmd_text = cmd_text.replace('mux.HandleFunc("/health/ready", routerReadinessHandler)',
+                                    'mux.HandleFunc("/health/ready", startup.readiness)', 1)
+        handler = 'cors.AllowAll().Handler(&relay.Handler{Schema: schema})'
+        if cmd_text.count(handler) != 1 or 'startup.readiness' not in cmd_text:
+            raise ValueError("Review startup handler wiring for changed upstream")
+        cmd_text = cmd_text.replace(handler, 'cors.AllowAll().Handler(startup.handler(&relay.Handler{Schema: schema}))')
     cmd_file.write_text(cmd_text, encoding="utf-8", newline="\n")
     generated["cmd/run.go"] = digest(cmd_text.encode())
     manifest.write_text(json.dumps(generated, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -1041,6 +1097,8 @@ def prepare(root):
         "graphql/service/node/latency_mutation_utils.go", "graphql/service/node/latency_cache.go",
         "graphql/service/node/latency_resolver.go", "graphql/service/node/schema.go",
         "graphql/service/general/schema.go",
+        "dae-core/pkg/trie/trie.go",
+        "dae-core/component/routing/domain_matcher/ahocorasick_slimtrie.go",
         "db/node_utils.go",
         "db/subscription.go", "db/group.go", "db/routing.go", "dae-core/config/config.go",
         "graphql/service/config/global/schema.go", "dae/flat_desc.go",

@@ -171,7 +171,9 @@ test('persistent unavailability stops, offers manual recovery and keeps native l
   m.navigate('NaiLink 服务尚未就绪。\n');
   let elapsed = 0;
   while (m.timers.size && m.reloads.length < 15) {
-    elapsed += m.tick();
+    const delay = m.tick();
+    if (elapsed < 12000) assert.ok(delay <= 2000);
+    elapsed += delay;
     m.navigate(unavailable);
   }
   assert.ok(elapsed >= 30000 && elapsed <= 60000);
@@ -187,6 +189,104 @@ test('persistent unavailability stops, offers manual recovery and keeps native l
   logs.navigate(unavailable);
   assert.equal(logs.timers.size, 0);
   assert.equal(elements(logs.tree,'pre').length, 1);
+});
+
+function pendingBoot(name) {
+  const timers = new Map();
+  const m = load(name, 'https:', 'advanced', {
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  const pending = {running:false, boot_pending:true};
+  m.setResult(pending);
+  let tree = m.view.render(pending);
+  async function tick(connected = true) {
+    assert.equal(timers.size, 1);
+    const [[fn, delay]] = timers;
+    timers.delete(fn);
+    tree.isConnected = connected;
+    tree.replaceWith = next => { tree = next; };
+    await fn();
+    return delay;
+  }
+  return {...m, tree: () => tree, tick, timers};
+}
+
+test('early LuCI waits for procd and then authorizes the original tab without starting anything', async () => {
+  for (const name of [panelModule, 'panel']) {
+    const m = pendingBoot(name);
+    assert.equal(elements(m.tree(), 'button').length, 0);
+    assert.equal(await m.tick(), 1000);
+    assert.equal(m.fetchCalls.length, 0);
+    m.setResult({running:true});
+    assert.equal(await m.tick(), 2000);
+    assert.equal(m.fetchCalls.length, 1);
+    assert.equal(elements(m.tree(), 'iframe')[0].attrs.src, '/cgi-bin/daed-router/#/advanced');
+    assert.ok(m.calls.every(([method]) => ['status', 'maintenance'].includes(method)));
+    assert.ok(m.calls.some(([method, scope]) => method === 'maintenance' && scope === 'overview'));
+    assert.equal(m.timers.size, 0);
+  }
+});
+
+test('interrupted first status read recovers in place, with bounded retries and normal authentication', async () => {
+  for (const name of [panelModule, 'panel']) {
+    for (const outcome of ['ready', 'expired', 'unavailable']) {
+      const timers = new Map();
+      const m = load(name, 'https:', 'resources', {
+        setTimeout(fn, ms) { timers.set(fn,ms); return fn; },
+        clearTimeout(fn) { timers.delete(fn); },
+      });
+      m.setFailure(true);
+      let tree = m.view.render(await m.view.load());
+      for (const delay of [1000, 2000]) {
+        assert.equal(timers.size,1);
+        assert.equal(m.fetchCalls.length,0);
+        assert.equal(elements(tree,'iframe').length,0);
+        if (delay === 2000 && outcome !== 'unavailable') {
+          m.setFailure(false);
+          m.setAuthorized(outcome === 'ready');
+        }
+        tree.isConnected = true;
+        tree.replaceWith = next => { tree = next; };
+        const [[fn, ms]] = timers;
+        timers.delete(fn);
+        assert.equal(ms,delay);
+        await fn();
+      }
+      assert.equal(timers.size,0);
+      assert.ok(m.calls.every(([method]) => ['status','maintenance'].includes(method)));
+      if (outcome === 'ready')
+        assert.equal(elements(tree,'iframe')[0].attrs.src,'/cgi-bin/daed-router/#/resources');
+      else {
+        assert.equal(elements(tree,'iframe').length,0);
+        assert.match(tree.textContent, outcome === 'expired' ? /session_expired/ : /rpc_error/);
+      }
+    }
+  }
+});
+
+test('startup wait is bounded, respects manual stop, navigation, expired login and active updates', async () => {
+  const m = pendingBoot(panelModule);
+  for (let i = 0; i < 9; i++) await m.tick();
+  assert.match(m.tree().textContent, /启动服务/);
+  assert.equal(m.timers.size, 0);
+  const left = pendingBoot(panelModule);
+  await left.tick(false);
+  assert.equal(left.calls.length, 0);
+  for (const result of [
+    {running:false, boot_pending:false},
+    {running:true},
+    {running:false, boot_pending:true, success:true, job:{action:'update',state:'running'}},
+  ]) {
+    const check = pendingBoot(panelModule);
+    check.setAuthorized(false);
+    check.setResult(result);
+    await check.tick();
+    assert.equal(check.timers.size, 0);
+    assert.equal(elements(check.tree(),'iframe').length, 0);
+    if (result.job) assert.match(check.tree().textContent, /正在更新/);
+    else if (!result.running) assert.match(check.tree().textContent, /启动服务/);
+  }
 });
 
 test('stopped services and expired sessions never embed a bypass URL', () => {

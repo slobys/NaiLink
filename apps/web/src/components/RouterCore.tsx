@@ -8,7 +8,7 @@ import { useGQLQueryClient } from '~/contexts'
 import { useRouterMaintenance } from '~/hooks/useRouterMaintenance'
 import { cn } from '~/lib/utils'
 import { coreUpdateState } from '~/utils/core-updates'
-import { coreProblemLabel, maintenanceMessages } from '~/utils/router-maintenance'
+import { coreProblemLabel, maintenanceMessages, readMaintenance } from '~/utils/router-maintenance'
 
 const cores = ['dae', 'sing-box', 'mihomo'] as const
 type CoreName = (typeof cores)[number]
@@ -146,8 +146,11 @@ export function RouterCore() {
             : coreJob
               ? '正在处理，请勿断电。关闭窗口后，后台任务仍会继续。'
               : undefined
+  // Only the core dialog needs a fresh verification on a cold version cache.
+  const verifyVersions = () =>
+    client.fetchQuery({ queryKey: ['router-maintenance'], queryFn: readMaintenance, staleTime: 0 }).catch(() => {})
   const refresh = () => {
-    query.refetch()
+    verifyVersions()
     live.refetch()
   }
   return (
@@ -162,7 +165,7 @@ export function RouterCore() {
           setTarget(current || 'dae')
           setMode(core?.mode || 'tun')
           setOpen(true)
-          query.refetch()
+          verifyVersions()
         }}
       >
         <Cpu className="h-4 w-4" aria-hidden="true" />

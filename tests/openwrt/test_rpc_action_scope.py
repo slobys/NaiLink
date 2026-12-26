@@ -41,6 +41,7 @@ json_get_var() {
  action) action=$(python3 "$CODEC" "$REQUEST_FILE" get "$2") ;;
  request_id) request_id=$(python3 "$CODEC" "$REQUEST_FILE" get "$2") ;;
  check_geodata) check_geodata=$(python3 "$CODEC" "$REQUEST_FILE" get "$2") ;;
+ scope) scope=$(python3 "$CODEC" "$REQUEST_FILE" get "$2") ;;
  *) return 1 ;;
  esac
 }
@@ -56,7 +57,7 @@ json_dump() { python3 "$CODEC" "$JSON_FILE" dump; }
             "apply": '''printf "maintenance %s\\n" "$*" >> "$CALLS"
 case "$2" in
  config_apply) printf '%s\\n' '{"success":true,"job":{"id":"fixture-job","action":"config_apply","state":"queued"}}' ;;
- status) printf '%s\\n' '{"success":true,"job":{"id":"fixture-job","action":"config_apply","state":"error","code":"configuration_fixed_group_members"}}' ;;
+ status|overview) printf '%s\\n' '{"success":true,"job":{"id":"fixture-job","action":"config_apply","state":"error","code":"configuration_fixed_group_members"}}' ;;
  *) exit 99 ;;
 esac''',
         }.items():
@@ -94,6 +95,13 @@ INSERT INTO systems VALUES (0,4);''')
                                    capture_output=True, env=self.env, timeout=5)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads(completed.stdout)
+
+    def test_overview_only_selects_the_read_only_summary(self):
+        for scope in ("overview", "config_stop"):
+            self.assertTrue(self.call("maintenance", {"scope": scope})["success"])
+        self.assertEqual((self.root / "calls").read_text().splitlines(), [
+            "maintenance --maintenance overview", "maintenance --maintenance status",
+        ])
 
     def test_start_receipt_does_not_claim_configuration_was_applied(self):
         for action, result in (("start", 0), ("restart", 0), ("start", 1)):

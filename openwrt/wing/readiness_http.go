@@ -13,6 +13,10 @@ import (
 // The installer and root-only network checker use this local endpoint. It
 // performs no network probes and exposes no node links or credentials.
 func routerReadinessHandler(w http.ResponseWriter, r *http.Request) {
+	serveRouterReadiness(w, r, false)
+}
+
+func serveRouterReadiness(w http.ResponseWriter, r *http.Request, restoring bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	address, parseErr := netip.ParseAddr(host)
@@ -25,5 +29,10 @@ func routerReadinessHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if restoring {
+		// EmptyConfig is not evidence of a successful restore.
+		json.NewEncoder(w).Encode(dae.RouterReadiness{Phase: "restoring"})
+		return
+	}
 	json.NewEncoder(w).Encode(dae.ReadRouterReadiness(r.URL.Query().Get("details") == "1"))
 }

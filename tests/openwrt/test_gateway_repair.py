@@ -15,8 +15,6 @@ class GatewayRepairTests(unittest.TestCase):
         case = test_router.RouterTests()
         case.setUp()
         self.addCleanup(case.tearDown)
-        # On 25.12 the real apk precedes the simulated /bin managers in PATH.
-        (case.root / "usr/bin/apk").unlink(missing_ok=True)
         if fmt == "apk":
             case.use_apk()
             case.write("/etc/apk/arch", (case.root / "tmp/arch").read_text())
@@ -45,7 +43,7 @@ class GatewayRepairTests(unittest.TestCase):
                 result = case.install("--install")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.verify(case)
-                self.assertFalse((case.root / "tmp/autostart").exists())
+                self.assertTrue((case.root / "tmp/autostart").exists())
 
     def test_same_version_noop_package_manager_and_read_only_modes(self):
         for fmt in ("ipk", "apk"):

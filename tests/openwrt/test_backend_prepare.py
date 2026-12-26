@@ -42,6 +42,8 @@ SOURCES = (
     "dae-core/component/outbound/dialer/connectivity_check.go",
     "dae-core/component/outbound/dialer/register.go",
     "dae-core/component/interface_manager.go",
+    "dae-core/pkg/trie/trie.go",
+    "dae-core/component/routing/domain_matcher/ahocorasick_slimtrie.go",
     "dae-core/control/dial.go", "dae-core/control/udp.go", "dae-core/control/dns_control.go",
     "dae-core/control/kern/tproxy.c",
     "dae-core/control/dns_control_cache_cleanup_test.go",
@@ -78,6 +80,13 @@ class BackendPrepareTests(unittest.TestCase):
 
     def test_router_optimizations_are_in_the_prepared_runtime(self):
         PREPARE.prepare(self.root)
+        run = (self.root / "cmd/run.go").read_text(encoding="utf-8")
+        self.assertEqual(run.count('beginRouterStartup(cfgDir, restoreRunningState)'), 1)
+        self.assertIn('auth(cors.AllowAll().Handler(startup.handler(', run)
+        self.assertIn('mux.HandleFunc("/health/ready", startup.readiness)', run)
+        trie = (self.root / "dae-core/pkg/trie/trie.go").read_text(encoding="utf-8")
+        self.assertIn("queue[nextID%len(queue)]", trie)
+        self.assertNotIn("queue = append(queue,", trie)
         udp = (self.root / "dae-core/control/udp.go").read_text(encoding="utf-8")
         self.assertIn("routerPreferYouTubeTCP(isQuicInitial", udp)
         self.assertIn("err == errRouterPreferYouTubeTCP ||", udp)

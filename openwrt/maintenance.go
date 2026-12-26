@@ -70,6 +70,7 @@ type maintenanceGeodataReceipt struct {
 }
 type maintenanceStatus struct {
 	Success       bool                   `json:"success"`
+	Restoring     bool                   `json:"restoring"`
 	Code          string                 `json:"code,omitempty"`
 	Current       string                 `json:"current"`
 	Latest        *releaseInfo           `json:"latest,omitempty"`
@@ -87,6 +88,7 @@ type maintenanceManager struct {
 	graph                                                               func(context.Context, string, any) error
 	conntrackAvailable                                                  func() bool
 	now                                                                 func() time.Time
+	cachedVersionsOnly                                                  bool
 }
 
 func newMaintenance(configDir string) *maintenanceManager {
@@ -211,7 +213,7 @@ func (m *maintenanceManager) current() string {
 	return value
 }
 func (m *maintenanceManager) status() maintenanceStatus {
-	s := maintenanceStatus{Success: true, Current: m.current(), Cores: m.coreStatus()}
+	s := maintenanceStatus{Success: true, Current: m.current(), Restoring: routercore.Restoring(m.configDir), Cores: m.coreStatus()}
 	var latest releaseInfo
 	if readMaintenanceJSON(filepath.Join(m.stateDir, "latest.json"), &latest) == nil && releaseTag.MatchString(latest.Tag) {
 		s.Latest = &latest
@@ -306,7 +308,9 @@ func (m *maintenanceManager) startTask(action, requestID string) maintenanceStat
 	if requestID != "" && readMaintenanceJSON(filepath.Join(m.stateDir, "job.json"), &previous) == nil && previous.ID == requestID && previous.Action == action {
 		return maintenanceStatus{Success: true, Current: m.current(), Job: &previous}
 	}
-	if core := m.coreStatus(); core.Phase == "switching" {
+	// Read the switching flag directly. Starting/stopping the proxy should
+	// never run or hash optional engines just to check an unrelated flag.
+	if core, _ := routercore.ReadState(m.configDir); core.Phase == "switching" || routercore.Restoring(m.configDir) {
 		return maintenanceStatus{Code: "busy"}
 	}
 	var pending maintenanceGeodataReceipt
@@ -1052,7 +1056,8 @@ func maintenanceCLI(command, configDir, jobID string) {
 		json.NewEncoder(os.Stdout).Encode(result)
 	case "geodata_check":
 		json.NewEncoder(os.Stdout).Encode(manager.checkGeodataLatest(context.Background()))
-	case "status":
+	case "status", "overview":
+		manager.cachedVersionsOnly = command == "overview"
 		json.NewEncoder(os.Stdout).Encode(manager.status())
 	case "core_version_singbox", "core_version_mihomo", "core_update_singbox", "core_update_mihomo":
 		json.NewEncoder(os.Stdout).Encode(manager.startTask(command, jobID))

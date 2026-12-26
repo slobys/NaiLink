@@ -150,6 +150,11 @@ func (m *maintenanceManager) reportedCoreVersion(engine, binary string) string {
 		cached.Identity == key && routercore.ValidCoreVersion(engine, cached.Version) {
 		return cached.Version
 	}
+	// The dashboard needs the current engine and job state, not a cold
+	// executable launch and a full receipt hash of both optional cores.
+	if m.cachedVersionsOnly {
+		return ""
+	}
 	version := m.installedCoreVersion(engine)
 	if routercore.CoreBinaryIdentity(binary) != key {
 		return ""

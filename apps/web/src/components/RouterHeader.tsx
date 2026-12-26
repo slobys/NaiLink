@@ -36,6 +36,7 @@ export function RouterHeader() {
       ),
   })
   const { busy: maintenanceBusy, query: maintenance } = useRouterMaintenance()
+  const restoring = !!maintenance.data?.restoring
   useRuntimeNodes(pathname !== '/logs' && pathname !== '/advanced', true)
   const client = useQueryClient()
   const job = configurationJob(maintenance.data?.job) ? maintenance.data?.job : undefined
@@ -83,7 +84,7 @@ export function RouterHeader() {
           <CommunityLinks />
         </div>
         <div className="router-toolbar-actions">
-          <div className="router-toolbar-tools" role="group" aria-label="维护设置">
+          <div className="router-toolbar-tools" role="group" aria-label="维护设置" inert={restoring}>
             <RouterVersion />
             <RouterGeodata />
             <RouterCore />
@@ -93,16 +94,18 @@ export function RouterHeader() {
             <div className="router-toolbar-state">
               <span
                 role="status"
-                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${running ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${running && !restoring ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}
               >
                 <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-                {query.isPending || query.isError
-                  ? t('panel.checking')
-                  : running
-                    ? t('panel.running')
-                    : t('panel.stopped')}
+                {restoring
+                  ? '正在恢复代理，暂时只读'
+                  : query.isPending || query.isError
+                    ? t('panel.checking')
+                    : running
+                      ? t('panel.running')
+                      : t('panel.stopped')}
               </span>
-              {(modified || (saving && !run.isPending)) && (
+              {!restoring && (modified || (saving && !run.isPending)) && (
                 <span role="status" className={saving && !run.isPending ? 'text-xs text-muted-foreground' : 'sr-only'}>
                   {saving && !run.isPending ? t('panel.saving') : t('panel.unapplied')}
                 </span>

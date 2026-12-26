@@ -42,11 +42,11 @@ return view.extend({
     var page = (window.location.pathname || '').split('/').pop()
     var routes = { resources: ['resources', '节点和订阅'], advanced: ['advanced', '高级设置'] }
     var route = routes[page] || ['', '管理面板']
-    if (data.issue) return E('div', {}, [community.render(), access.render(data.issue)])
+    if (data.issue) return access.waitForBoot(this, data, E('div', {}, [community.render(), access.render(data.issue)]))
     var updating = maintenanceView.render(data.maintenance)
     if (updating) return E('div', {}, [community.render(), updating])
-    if (!data.running)
-      return E('div', {}, [
+    if (!data.running) {
+      var stopped = E('div', {}, [
         community.render(),
         E('p', {}, 'NaiLink 服务未运行。'),
         E(
@@ -67,6 +67,8 @@ return view.extend({
         ),
         E('p', {}, '启动失败时可查看“运行日志”。'),
       ])
+      return access.waitForBoot(this, data, stopped)
+    }
     if (!data.authorized) return E('div', {}, [community.render(), access.render()])
     return access.renderPanel(route)
   },
