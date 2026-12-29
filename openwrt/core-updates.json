@@ -1,19 +1,19 @@
 {
   "schema": 1,
-  "release": "nailink-cores-20261225-51749638305",
+  "release": "nailink-cores-20261229-52481657137",
   "engines": {
     "sing-box": {
-      "version": "1.14.11-nailink.1",
+      "version": "1.14.12-nailink.1",
       "min_adapter": 9,
       "max_adapter": 9,
       "assets": {
         "amd64": {
-          "archive": "nailink-sing-box-1.14.11-nailink.1-x86_64.tar.gz",
-          "sha256": "b610f20466d6d73a74464cd5cc1a727ab8de2a5b9036aa0fc5757f3bbaad34fd"
+          "archive": "nailink-sing-box-1.14.12-nailink.1-x86_64.tar.gz",
+          "sha256": "49b8c1358039c301685d6042786366af67d7771423e1a776ec55e6db272218c2"
         },
         "arm64": {
-          "archive": "nailink-sing-box-1.14.11-nailink.1-arm64.tar.gz",
-          "sha256": "d8bf9ac2e0a18406b9cb8f89b539983f558894b64aa66c94234b6c0b4fae6643"
+          "archive": "nailink-sing-box-1.14.12-nailink.1-arm64.tar.gz",
+          "sha256": "24280cfee150fa3a08d5456f3772af98090288d18a6d31ad0eee32c10802cebb"
         }
       }
     },
